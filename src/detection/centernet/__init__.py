@@ -2,8 +2,8 @@
 CenterNet model for object detection
 5 Classes: Car, Van, Truck, Pedestrian, Cyclist
 """
-from detectors.centernet_detector import CenterNetResNet18
-from .model import get_model
-from .dataset import KittiCenterNetDataset
+from src.detection.centernet.detector import CenterNetResNet18
+from src.detection.centernet.model import get_model
+from src.detection.centernet.dataset_preprocess import KittiCenterNetDataset
 
 __all__ = ['CenterNetResNet18', 'get_model', 'KittiCenterNetDataset']

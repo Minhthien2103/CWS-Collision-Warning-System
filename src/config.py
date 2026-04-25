@@ -1,7 +1,16 @@
 import os
 
+# src/ directory (where this file lives)
 BASE_PATH = os.path.dirname(os.path.abspath(__file__))
-RAW_DATA_PATH = os.path.join(BASE_PATH, "data", "kitti_raw")
+
+# Project root  (one level above src/)
+PROJECT_ROOT = os.path.dirname(BASE_PATH)
+
+# Top-level checkpoints/ and data/ directories
+CHECKPOINT_PATH = os.path.join(PROJECT_ROOT, "checkpoints")
+DATA_PATH = os.path.join(PROJECT_ROOT, "data")
+
+RAW_DATA_PATH = os.path.join(DATA_PATH, "kitti_raw")
 SEQ_PATH = os.path.join(
     RAW_DATA_PATH,
     "2011_09_26_drive_0059_sync",

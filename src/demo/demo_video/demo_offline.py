@@ -1,6 +1,11 @@
+import sys
+import os
+# Add project root to sys.path so 'src.*' imports work
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..'))
+
+
 import cv2
 import numpy as np
-import os
 import time
 from PIL import Image
 
@@ -9,7 +14,7 @@ from src.utils.depth_estimator import DepthEstimator
 from src.utils.kinematics import TTCCalculator
 
 from src.detection.centernet.detector import CenterNetDetector
-
+from src.config import BASE_PATH, NUM_CLASSES, SCORE_THRESH
 
 CAMERA_HEIGHT = 1.65
 HORIZON_RATIO = 0.45   # horizon at 45 % of frame height — typical for dashcam
@@ -36,7 +41,7 @@ def get_display_size():
     return disp_w, disp_h
 
 
-def compute_safe_zone_contour(frame_shape, depth_est, lane_width=3.5, z_near=4.0, z_far=45.0):
+def compute_safe_zone_contour(frame_shape, depth_est, lane_width=3.5, z_near=4.0, z_far=25.0):
     """Build a perspective-correct ego-lane trapezoid from camera intrinsics.
 
     Uses the Inverse Perspective Mapping (IPM) formula in reverse:
@@ -97,7 +102,7 @@ def draw_safe_zone(img, contour):
         contour : precomputed (N,1,2) int32 contour from compute_safe_zone_contour
     """
     overlay = img.copy()
-    cv2.fillPoly(overlay, [contour], (0, 150, 0))       
+    cv2.fillPoly(overlay, [contour], (0, 100, 0))       
     cv2.addWeighted(overlay, 0.15, img, 0.85, 0, img)
     cv2.polylines(img, [contour], isClosed=True, color=(0, 255, 0), thickness=2)
 
@@ -325,10 +330,10 @@ def run_demo_video(video_path):
         times["detect"].append((time.time() - t_detect) * 1000)
         
         # Debug: Show raw detections before scaling
-        if processed_count <= 3:
-            print(f"  RAW detection output (in 512x512 space): {len(prediction)} objects")
-            if len(prediction) > 0:
-                print(f"    First detection: {prediction[0]}")
+        # if processed_count <= 3:
+        #     print(f"  RAW detection output (in 512x512 space): {len(prediction)} objects")
+        #     if len(prediction) > 0:
+        #         print(f"    First detection: {prediction[0]}")
         
         # Scale detections back to original frame size
         t_scale = time.time()
@@ -336,24 +341,24 @@ def run_demo_video(video_path):
         times["scale"].append((time.time() - t_scale) * 1000)
         
         # Debug: Show scaled detections
-        if processed_count <= 3:
-            print(f"  SCALED detection output (in {frame_width}x{frame_height} space): {len(prediction)} objects")
-            if len(prediction) > 0:
-                print(f"    First detection: {prediction[0]}")
-                print(f"    Frame bounds: x=[0,{frame_width}], y=[0,{frame_height}]")
+        # if processed_count <= 3:
+        #     print(f"  SCALED detection output (in {frame_width}x{frame_height} space): {len(prediction)} objects")
+        #     if len(prediction) > 0:
+        #         print(f"    First detection: {prediction[0]}")
+        #         print(f"    Frame bounds: x=[0,{frame_width}], y=[0,{frame_height}]")
         
-        if processed_count <= 3 or processed_count % 30 == 0:
-            print(f"Frame {frame_idx} (processed #{processed_count}): detected {len(prediction)} objects")
+        # if processed_count <= 3 or processed_count % 30 == 0:
+        #     print(f"Frame {frame_idx} (processed #{processed_count}): detected {len(prediction)} objects")
         
         # Track objects
         t_track = time.time()
         tracked_objects = tracker.update(prediction)
         times["track"].append((time.time() - t_track) * 1000)
         
-        if processed_count <= 3 or processed_count % 30 == 0:
-            print(f"Frame {frame_idx} (processed #{processed_count}): tracked {len(tracked_objects)} objects")
-            if len(tracked_objects) > 0:
-                print(f"  Tracked objects: {tracked_objects[:2]}")  # Show first 2
+        # if processed_count <= 3 or processed_count % 30 == 0:
+        #     print(f"Frame {frame_idx} (processed #{processed_count}): tracked {len(tracked_objects)} objects")
+        #     if len(tracked_objects) > 0:
+        #         print(f"  Tracked objects: {tracked_objects[:2]}")  # Show first 2
         
         # Cleanup state for dropped objects
         active_ids = set(int(obj[4]) for obj in tracked_objects) if len(tracked_objects) > 0 else set()
@@ -366,7 +371,7 @@ def run_demo_video(video_path):
         # Compute camera-aware safe zone and draw it FIRST (so boxes render on top)
         last_zone_contour = compute_safe_zone_contour(
             frame.shape, depth_estimator,
-            lane_width=3.5, z_near=1.0, z_far=45.0
+            lane_width=3.5, z_near=1.0, z_far=10.0
         )
         t_draw = time.time()
         draw_safe_zone(frame, last_zone_contour)
@@ -466,7 +471,7 @@ def run_demo_video(video_path):
 
 
 if __name__ == '__main__':
-    video_path = r'CWS-Collision-Warning-System\data\video_demo\demo_video_2.mp4'
+    video_path = os.path.join(BASE_PATH, 'demo', 'demo_video', 'vid', 'demo_video_2.mp4')
     
     if not os.path.exists(video_path):
         print(f"Error: Video file '{video_path}' not found.")
