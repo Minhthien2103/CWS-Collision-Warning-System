@@ -15,8 +15,8 @@ IMAGE_DIR = os.path.join(DATA_DIR, "image_2")
 LABEL_DIR = os.path.join(DATA_DIR, "label_2")
 CALIB_DIR = os.path.join(DATA_DIR, "calib")
 
-# Checkpoint directory
-CHECKPOINT_DIR = os.path.join(BASE_DIR, "checkpoints")
+# Checkpoint directory (centernet sub-folder)
+CHECKPOINT_DIR = os.path.join(BASE_DIR, "checkpoints", "centernet")
 
 # Model hyperparameters
 NUM_CLASSES = 6  # Car, Van, Truck, Pedestrian, Cyclist

@@ -1,498 +1,556 @@
 """
-CenterNet training script with validation and early stopping
-Supports 5 classes: Car, Van, Truck, Pedestrian, Cyclist
+CenterNet training script with:
+  - Random 80/20 train/val split of the training folder
+  - Grid search over 3 configs
+  - Validation with mAP, mIoU, and Distance MAE
+  - Plots via src.evaluation.plotter
+
+Grid search configs
+-------------------
+Config A — Balanced baseline
+    lr=1.25e-4, batch=4, focal_w=1.0, wh_w=0.1, reg_w=1.0
+
+Config B — Detection-focused (higher heatmap weight, larger batch)
+    lr=2e-4, batch=8, focal_w=2.0, wh_w=0.1, reg_w=0.5
+
+Config C — Regression-focused (lower lr, heavier size/offset penalty)
+    lr=5e-5, batch=4, focal_w=1.0, wh_w=0.5, reg_w=2.0
+
+Rationale
+---------
+A gives a solid, stable baseline.
+B pushes the heatmap quality so the model detects more objects (better mAP/IoU).
+C shifts weight toward wh/reg so the predicted box dimensions are accurate,
+  which directly improves the monocular Distance MAE.
 """
 import os
 os.environ['KMP_DUPLICATE_LIB_OK'] = 'True'
 
+import sys
+import random
+import json
+import glob
+from copy import deepcopy
+from datetime import datetime
+
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.utils.data import DataLoader
 import torch.nn.functional as F
-import numpy as np
+from torch.utils.data import DataLoader, Subset
 from tqdm import tqdm
-import json
-from datetime import datetime
-import sys
 
+# ── local imports ────────────────────────────────────────────────────────────
+# Run from the project root:  python -m src.detection.centernet.train_center
 from model import get_model
 from src.detection.centernet.dataset_preprocess import KittiCenterNetDataset
+from src.detection.centernet.centernet_eval import evaluate_centernet_model
+from src.evaluation.plotter import plot_all
 from config import (
-    DATA_DIR, CHECKPOINT_DIR, NUM_CLASSES, BATCH_SIZE, LEARNING_RATE,
-    NUM_EPOCHS, NUM_WORKERS, VAL_INTERVAL, EARLY_STOPPING_PATIENCE, ES_METRIC,
-    FOCAL_LOSS_WEIGHT, WH_LOSS_WEIGHT, REG_LOSS_WEIGHT, CLASS_NAMES
+    DATA_DIR, CHECKPOINT_DIR, NUM_CLASSES, NUM_EPOCHS, NUM_WORKERS,
+    VAL_INTERVAL, EARLY_STOPPING_PATIENCE, ES_METRIC,
+    CLASS_NAMES
 )
 
 
-# EARLY STOPPING CLASS
+# ═══════════════════════════════════════════════════════════════════════════
+# GRID SEARCH CONFIGURATIONS
+# ═══════════════════════════════════════════════════════════════════════════
+GRID_CONFIGS = [
+    {
+        'name':         'Config_A_Balanced',
+        'lr':           1.25e-4,
+        'batch_size':   4,
+        'focal_w':      1.0,
+        'wh_w':         0.1,
+        'reg_w':        1.0,
+        'description':  'Balanced baseline — good starting point for all metrics',
+    },
+    {
+        'name':         'Config_B_DetectionFocused',
+        'lr':           2e-4,
+        'batch_size':   8,
+        'focal_w':      2.0,
+        'wh_w':         0.1,
+        'reg_w':        0.5,
+        'description':  'Higher focal weight + larger lr → better mAP & mIoU',
+    },
+    {
+        'name':         'Config_C_RegressionFocused',
+        'lr':           5e-5,
+        'batch_size':   4,
+        'focal_w':      1.0,
+        'wh_w':         0.5,
+        'reg_w':        2.0,
+        'description':  'Heavier wh/reg weights + low lr → lower Distance MAE',
+    },
+]
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# EARLY STOPPING
+# ═══════════════════════════════════════════════════════════════════════════
 class EarlyStopping:
     """Early stopping to prevent overfitting"""
-    
-    def __init__(self, patience=7, verbose=True, metric_name='val_loss', mode='min'):
-        """
-        Args:
-            patience: Number of epochs without improvement before stopping
-            verbose: Print messages
-            metric_name: Metric to monitor ('val_loss', 'val_map', 'val_miou')
-            mode: 'min' for loss (lower is better), 'max' for mAP/mIoU (higher is better)
-        """
-        self.patience = patience
-        self.verbose = verbose
-        self.metric_name = metric_name
-        self.mode = mode
-        self.best_value = float('inf') if mode == 'min' else float('-inf')
+
+    def __init__(self, patience=7, metric_name='val_loss', mode='min'):
+        self.patience         = patience
+        self.metric_name      = metric_name
+        self.mode             = mode
+        self.best_value       = float('inf') if mode == 'min' else float('-inf')
         self.epochs_no_improve = 0
-        self.should_stop = False
-        self.best_epoch = 0
-        self.best_weights = None
-        
+        self.should_stop      = False
+        self.best_epoch       = 0
+        self.best_weights     = None
+
     def step(self, current_value, epoch, model):
-        """Update early stopping state"""
-        is_improvement = False
-        
-        if self.mode == 'min':
-            is_improvement = current_value < self.best_value
-        else:
-            is_improvement = current_value > self.best_value
-        
+        is_improvement = (
+            current_value < self.best_value if self.mode == 'min'
+            else current_value > self.best_value
+        )
         if is_improvement:
-            self.best_value = current_value
+            self.best_value        = current_value
             self.epochs_no_improve = 0
-            self.best_epoch = epoch + 1
-            self.best_weights = {k: v.cpu().clone() for k, v in model.state_dict().items()}
-            
-            if self.verbose:
-                print(f"[] Improvement! {self.metric_name} = {current_value:.4f}")
+            self.best_epoch        = epoch + 1
+            self.best_weights      = {
+                k: v.cpu().clone() for k, v in model.state_dict().items()
+            }
+            print(f'    [ES] ✓ Improvement → {self.metric_name} = {current_value:.4f}')
         else:
             self.epochs_no_improve += 1
-            
-            if self.verbose:
-                print(f"[] No improvement. {self.metric_name} hasn't improved for {self.epochs_no_improve}/{self.patience} epochs")
-            
+            print(f'    [ES] No improvement '
+                  f'({self.epochs_no_improve}/{self.patience})')
             if self.epochs_no_improve >= self.patience:
                 self.should_stop = True
-                if self.verbose:
-                    print(f"\n[] EARLY STOPPING at Epoch {epoch+1}")
-                    print(f"    Best: Epoch {self.best_epoch}, {self.metric_name} = {self.best_value:.4f}")
-    
+                print(f'    [ES] ✗ Early stopping at epoch {epoch + 1}')
+
     def restore_best_weights(self, model):
-        """Restore best model weights"""
         if self.best_weights is not None:
             model.load_state_dict(self.best_weights)
-            if self.verbose:
-                print(f"[] Restored best weights from Epoch {self.best_epoch}")
+            print(f'    [ES] Restored best weights from epoch {self.best_epoch}')
 
 
+# ═══════════════════════════════════════════════════════════════════════════
 # LOSS FUNCTIONS
+# ═══════════════════════════════════════════════════════════════════════════
 def focal_loss(pred, gt):
-    """Focal loss for heatmap prediction (handles class imbalance)"""
     pred = torch.clamp(pred, min=1e-4, max=1 - 1e-4)
-    
-    pos_inds = gt.eq(1).float()
-    neg_inds = gt.lt(1).float()
-    neg_weights = torch.pow(1 - gt, 4)
-
-    pos_loss = torch.log(pred) * torch.pow(1 - pred, 2) * pos_inds
-    neg_loss = torch.log(1 - pred) * torch.pow(pred, 2) * neg_weights * neg_inds
-
-    num_pos = pos_inds.float().sum()
-    pos_loss = pos_loss.sum()
-    neg_loss = neg_loss.sum()
-
+    pos_inds     = gt.eq(1).float()
+    neg_inds     = gt.lt(1).float()
+    neg_weights  = torch.pow(1 - gt, 4)
+    pos_loss     = torch.log(pred) * torch.pow(1 - pred, 2) * pos_inds
+    neg_loss     = torch.log(1 - pred) * torch.pow(pred, 2) * neg_weights * neg_inds
+    num_pos      = pos_inds.float().sum()
     if num_pos == 0:
-        return -neg_loss
-    return -(pos_loss + neg_loss) / num_pos
+        return -neg_loss.sum()
+    return -(pos_loss.sum() + neg_loss.sum()) / num_pos
 
 
 def reg_l1_loss(pred, target, mask):
-    """L1 loss for regression targets (size and offset)"""
     mask = mask.expand_as(pred)
-    loss = F.l1_loss(pred * mask, target * mask, reduction='sum')
-    return loss / (mask.sum() + 1e-4)
+    return F.l1_loss(pred * mask, target * mask, reduction='sum') / (mask.sum() + 1e-4)
 
 
-# HELPER FUNCTIONS
-def compute_iou(bbox1, bbox2):
-    """Calculate IoU between two bounding boxes"""
-    x1_min, y1_min, x1_max, y1_max = bbox1
-    x2_min, y2_min, x2_max, y2_max = bbox2
-    
-    inter_xmin = max(x1_min, x2_min)
-    inter_ymin = max(y1_min, y2_min)
-    inter_xmax = min(x1_max, x2_max)
-    inter_ymax = min(y1_max, y2_max)
-    
-    if inter_xmax < inter_xmin or inter_ymax < inter_ymin:
-        return 0.0
-    
-    inter_area = (inter_xmax - inter_xmin) * (inter_ymax - inter_ymin)
-    box1_area = (x1_max - x1_min) * (y1_max - y1_min)
-    box2_area = (x2_max - x2_min) * (y2_max - y2_min)
-    union_area = box1_area + box2_area - inter_area
-    
-    return inter_area / (union_area + 1e-6)
-
-
-def decode_predictions(hm, wh, reg, threshold=0.3):
-    """Decode model outputs into bounding boxes"""
-    batch, cat, height, width = hm.size()
-    
-    hm_pad = F.pad(hm, (1, 1, 1, 1), mode='constant', value=-1)
-    hm_max = F.max_pool2d(hm_pad, kernel_size=3, stride=1, padding=0)
-    keep = (hm_max <= hm).float()
-    hm_filtered = hm * keep
-    
-    hm_flat = hm_filtered.view(batch, -1)
-    scores, inds = torch.topk(hm_flat, min(100, hm_flat.shape[1]), dim=1)
-    
-    inds = inds % (height * width)
-    ys = (inds.float() / width).float()
-    xs = (inds.float() % width).float()
-    
-    reg = reg.view(batch, 2, -1).permute(0, 2, 1)
-    wh = wh.view(batch, 2, -1).permute(0, 2, 1)
-    inds_exp = inds.unsqueeze(2).expand(batch, inds.shape[1], 2).long()
-    
-    reg_k = torch.gather(reg, 1, inds_exp)
-    wh_k = torch.gather(wh, 1, inds_exp)
-    
-    xs = xs + reg_k[:, :, 0]
-    ys = ys + reg_k[:, :, 1]
-    
-    bboxes = torch.zeros(batch, inds.shape[1], 4, device=hm.device)
-    bboxes[:, :, 0] = xs - wh_k[:, :, 0] / 2
-    bboxes[:, :, 1] = ys - wh_k[:, :, 1] / 2
-    bboxes[:, :, 2] = xs + wh_k[:, :, 0] / 2
-    bboxes[:, :, 3] = ys + wh_k[:, :, 1] / 2
-    
-    mask = scores > threshold
-    return bboxes[mask], scores[mask]
-
-
-def calculate_map_and_iou(predictions, ground_truth, iou_threshold=0.5):
-    """Calculate mAP and mIoU"""
-    if len(predictions) == 0 or len(ground_truth) == 0:
-        return 0.0, 0.0
-    
-    ious = []
-    matched_preds = set()
-    matched_gts = set()
-    
-    for pred_idx, pred in enumerate(predictions):
-        best_iou = 0.0
-        best_gt_idx = -1
-        
-        for gt_idx, gt in enumerate(ground_truth):
-            if gt_idx in matched_gts:
-                continue
-            iou = compute_iou(pred, gt)
-            if iou > best_iou:
-                best_iou = iou
-                best_gt_idx = gt_idx
-        
-        if best_iou > iou_threshold and best_gt_idx != -1:
-            ious.append(best_iou)
-            matched_gts.add(best_gt_idx)
-            matched_preds.add(pred_idx)
-    
-    tp = len(matched_preds)
-    fp = len(predictions) - tp
-    fn = len(ground_truth) - len(matched_gts)
-    
-    precision = tp / (tp + fp + 1e-6)
-    recall = tp / (tp + fn + 1e-6)
-    ap = (precision * recall) / (precision + recall + 1e-6)
-    miou = np.mean(ious) if ious else 0.0
-    
-    return ap, miou
-
-
-# MAIN TRAINING FUNCTION
-def train(val_interval=None, early_stopping_patience=None, es_metric=None):
+# ═══════════════════════════════════════════════════════════════════════════
+# DATA SPLIT (random 80/20 on the training folder)
+# ═══════════════════════════════════════════════════════════════════════════
+def build_split_datasets(data_dir, seed=42):
     """
-    Train CenterNet model with validation and early stopping
-    
-    Args:
-        val_interval: Validate every N epochs
-        early_stopping_patience: Stop after N epochs without improvement
-        es_metric: Metric to monitor ('val_loss', 'val_map', 'val_miou')
+    Load the full KITTI training folder, shuffle, and split 80/20.
+
+    Returns:
+        (train_dataset, val_dataset, val_stems)
+        val_stems : list of file-stem strings (e.g. '000001') for metric matching
     """
-    # Use defaults from config if not provided
-    if val_interval is None:
-        val_interval = VAL_INTERVAL
-    if early_stopping_patience is None:
-        early_stopping_patience = EARLY_STOPPING_PATIENCE
-    if es_metric is None:
-        es_metric = ES_METRIC
-    
-    # Setup device
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    print(f"\n[*] Device: {device}")
+    # Temporarily use split='train' to load ALL files; we override the file list
+    full_dataset = KittiCenterNetDataset(root_dir=data_dir, split='train')
 
-    # Create checkpoint directory
-    os.makedirs(CHECKPOINT_DIR, exist_ok=True)
+    all_files = sorted(
+        glob.glob(os.path.join(data_dir, 'image_2', '*.png'))
+    )
+    random.seed(seed)
+    shuffled = all_files[:]
+    random.shuffle(shuffled)
 
-    # Load datasets
-    print("[*] Loading datasets...")
-    train_dataset = KittiCenterNetDataset(root_dir=DATA_DIR, split='train')
-    val_dataset = KittiCenterNetDataset(root_dir=DATA_DIR, split='val')
-    
+    n_train = int(len(shuffled) * 0.8)
+    train_files = shuffled[:n_train]
+    val_files   = shuffled[n_train:]
+
+    # Build two separate dataset objects with overridden file lists
+    train_ds = KittiCenterNetDataset(root_dir=data_dir, split='train')
+    train_ds.image_files = train_files
+
+    val_ds = KittiCenterNetDataset(root_dir=data_dir, split='val')
+    val_ds.image_files   = val_files
+
+    val_stems = [os.path.splitext(os.path.basename(f))[0] for f in val_files]
+
+    print(f'[Split] Total: {len(all_files)} | '
+          f'Train: {len(train_files)} (80%) | '
+          f'Val:   {len(val_files)} (20%) | seed={seed}')
+
+    return train_ds, val_ds, val_stems
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# DATASET WITH img_stem FIELD (needed for Distance MAE)
+# ═══════════════════════════════════════════════════════════════════════════
+class KittiWithStem(KittiCenterNetDataset):
+    """
+    Thin wrapper that adds 'img_stem' to each returned dict so that
+    eval_metrics can match predictions to label files.
+    """
+    def __getitem__(self, idx):
+        sample      = super().__getitem__(idx)
+        img_path    = self.image_files[idx]
+        sample['img_stem'] = os.path.splitext(os.path.basename(img_path))[0]
+        return sample
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# SINGLE TRAINING RUN
+# ═══════════════════════════════════════════════════════════════════════════
+def train_one_config(cfg, train_dataset, val_dataset, label_dir, device,
+                     num_epochs=None, val_interval=None,
+                     early_stopping_patience=None, es_metric=None):
+    """
+    Train CenterNet with a single hyper-parameter config.
+
+    Returns:
+        (model, history_dict)
+    """
+    num_epochs            = num_epochs            or NUM_EPOCHS
+    val_interval          = val_interval          or VAL_INTERVAL
+    early_stopping_patience = early_stopping_patience or EARLY_STOPPING_PATIENCE
+    es_metric             = es_metric             or ES_METRIC
+
+    print(f'\n{"=" * 70}')
+    print(f'  {cfg["name"]}')
+    print(f'  {cfg["description"]}')
+    print(f'  lr={cfg["lr"]}  batch={cfg["batch_size"]}  '
+          f'focal_w={cfg["focal_w"]}  wh_w={cfg["wh_w"]}  reg_w={cfg["reg_w"]}')
+    print(f'{"=" * 70}\n')
+
+    # ── data loaders ────────────────────────────────────────────────────────
     train_loader = DataLoader(
-        train_dataset, 
-        batch_size=BATCH_SIZE, 
-        shuffle=True, 
+        train_dataset,
+        batch_size=cfg['batch_size'],
+        shuffle=True,
         num_workers=NUM_WORKERS,
-        pin_memory=True
+        pin_memory=True,
     )
     val_loader = DataLoader(
-        val_dataset, 
-        batch_size=BATCH_SIZE, 
-        shuffle=False, 
+        val_dataset,
+        batch_size=cfg['batch_size'],
+        shuffle=False,
         num_workers=NUM_WORKERS,
-        pin_memory=True
+        pin_memory=True,
     )
 
-    print(f"[] Train: {len(train_dataset)}, Val: {len(val_dataset)}")
-    
-    # Initialize model
-    print(f"[] Initializing CenterNet with {NUM_CLASSES} classes: {CLASS_NAMES}")
-    model = get_model(num_classes=NUM_CLASSES, device=device)
-    
-    # Setup optimizer
-    optimizer = optim.Adam(model.parameters(), lr=LEARNING_RATE)
-    
-    # Setup early stopping
+    # ── model & optimizer ───────────────────────────────────────────────────
+    model     = get_model(num_classes=NUM_CLASSES, device=device)
+    optimizer = optim.Adam(model.parameters(), lr=cfg['lr'])
+    scheduler = optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, mode='min', factor=0.5, patience=5, verbose=True
+    )
+
     es_mode = 'min' if es_metric == 'val_loss' else 'max'
-    early_stopping = EarlyStopping(
+    es = EarlyStopping(
         patience=early_stopping_patience,
-        verbose=True,
         metric_name=es_metric,
-        mode=es_mode
+        mode=es_mode,
     )
-    
-    # Training history
-    history = {
-        'train_loss': [],
-        'train_hm_loss': [],
-        'train_wh_loss': [],
-        'train_reg_loss': [],
-        'val_loss': [],
-        'val_map': [],
-        'val_miou': []
-    }
-    
-    best_val_loss = float('inf')
-    best_map = 0.0
 
-    print(f"\n[*] Training Configuration:")
-    print(f"    Epochs: {NUM_EPOCHS}")
-    print(f"    Batch Size: {BATCH_SIZE}")
-    print(f"    Learning Rate: {LEARNING_RATE}")
-    print(f"    Val Interval: {val_interval}")
-    print(f"    Early Stopping: {early_stopping_patience} epochs, monitoring {es_metric}")
-    print("[] Starting training...\n")
-    
-    for epoch in range(NUM_EPOCHS):
-        # ===== TRAINING =====
+    history = {
+        'train_loss': [], 'train_hm_loss': [],
+        'train_wh_loss': [], 'train_reg_loss': [],
+        'val_loss': [], 'val_map': [], 'val_miou': [],
+    }
+
+    best_val_loss = float('inf')
+    best_map      = 0.0
+
+    for epoch in range(num_epochs):
+        # ── TRAIN ────────────────────────────────────────────────────────────
         model.train()
-        epoch_loss = 0.0
-        epoch_hm_loss = 0.0
-        epoch_wh_loss = 0.0
-        epoch_reg_loss = 0.0
-        
-        loop = tqdm(
-            train_loader, 
-            desc=f'Epoch [{epoch+1}/{NUM_EPOCHS}] TRAIN',
-            leave=True
-        )
-        
+        e_loss = e_hm = e_wh = e_reg = 0.0
+
+        loop = tqdm(train_loader,
+                    desc=f'[{cfg["name"]}] Epoch {epoch+1}/{num_epochs} TRAIN',
+                    leave=True)
+
         for batch in loop:
-            inputs = batch['image'].to(device)
-            gt_hm = batch['hm'].to(device)
-            gt_wh = batch['wh'].to(device)
-            gt_reg = batch['reg'].to(device)
-            reg_mask = batch['reg_mask'].to(device)
-            
+            imgs     = batch['image'].to(device)
+            gt_hm    = batch['hm'].to(device)
+            gt_wh    = batch['wh'].to(device)
+            gt_reg   = batch['reg'].to(device)
+            gt_mask  = batch['reg_mask'].to(device)
+
             optimizer.zero_grad()
-            
-            outputs = model(inputs)
-            
-            # Calculate losses
-            hm_loss = focal_loss(outputs['hm'], gt_hm)
-            wh_loss = WH_LOSS_WEIGHT * reg_l1_loss(outputs['wh'], gt_wh, reg_mask)
-            reg_loss = REG_LOSS_WEIGHT * reg_l1_loss(outputs['reg'], gt_reg, reg_mask)
-            
-            loss = FOCAL_LOSS_WEIGHT * hm_loss + wh_loss + reg_loss
-            
+            out = model(imgs)
+
+            hm_l  = focal_loss(out['hm'], gt_hm)
+            wh_l  = cfg['wh_w']    * reg_l1_loss(out['wh'],  gt_wh,  gt_mask)
+            reg_l = cfg['reg_w']   * reg_l1_loss(out['reg'], gt_reg, gt_mask)
+            loss  = cfg['focal_w'] * hm_l + wh_l + reg_l
+
             loss.backward()
             optimizer.step()
-            
-            epoch_loss += loss.item()
-            epoch_hm_loss += hm_loss.item()
-            epoch_wh_loss += wh_loss.item()
-            epoch_reg_loss += reg_loss.item()
-            
+
+            e_loss += loss.item()
+            e_hm   += hm_l.item()
+            e_wh   += wh_l.item()
+            e_reg  += reg_l.item()
             loop.set_postfix(
-                loss=f"{loss.item():.4f}",
-                hm=f"{hm_loss.item():.4f}",
-                wh=f"{wh_loss.item():.4f}",
-                reg=f"{reg_loss.item():.4f}"
+                loss=f'{loss.item():.4f}',
+                hm=f'{hm_l.item():.4f}',
+                wh=f'{wh_l.item():.4f}',
+                reg=f'{reg_l.item():.4f}',
             )
-        
-        avg_train_loss = epoch_loss / len(train_loader)
-        avg_hm_loss = epoch_hm_loss / len(train_loader)
-        avg_wh_loss = epoch_wh_loss / len(train_loader)
-        avg_reg_loss = epoch_reg_loss / len(train_loader)
-        
-        history['train_loss'].append(avg_train_loss)
-        history['train_hm_loss'].append(avg_hm_loss)
-        history['train_wh_loss'].append(avg_wh_loss)
-        history['train_reg_loss'].append(avg_reg_loss)
-        
-        # ===== VALIDATION =====
-        should_validate = (epoch + 1) % val_interval == 0 or (epoch == NUM_EPOCHS - 1)
-        
-        if should_validate:
+
+        n = len(train_loader)
+        history['train_loss'].append(e_loss / n)
+        history['train_hm_loss'].append(e_hm / n)
+        history['train_wh_loss'].append(e_wh / n)
+        history['train_reg_loss'].append(e_reg / n)
+
+        # ── VALIDATION ───────────────────────────────────────────────────────
+        should_val = (
+            (epoch + 1) % val_interval == 0 or epoch == num_epochs - 1
+        )
+
+        if should_val:
             model.eval()
-            val_loss = 0.0
-            all_ious = []
-            all_aps = []
-            
-            val_loop = tqdm(
-                val_loader,
-                desc=f'Epoch [{epoch+1}/{NUM_EPOCHS}] VAL',
-                leave=True
-            )
-            
+            val_loss_acc = 0.0
+
             with torch.no_grad():
-                for batch in val_loop:
-                    inputs = batch['image'].to(device)
-                    gt_hm = batch['hm'].to(device)
-                    gt_wh = batch['wh'].to(device)
-                    gt_reg = batch['reg'].to(device)
-                    reg_mask = batch['reg_mask'].to(device)
-                    
-                    outputs = model(inputs)
-                    
-                    hm_loss_val = focal_loss(outputs['hm'], gt_hm)
-                    wh_loss_val = WH_LOSS_WEIGHT * reg_l1_loss(outputs['wh'], gt_wh, reg_mask)
-                    reg_loss_val = REG_LOSS_WEIGHT * reg_l1_loss(outputs['reg'], gt_reg, reg_mask)
-                    batch_loss = FOCAL_LOSS_WEIGHT * hm_loss_val + wh_loss_val + reg_loss_val
-                    
-                    val_loss += batch_loss.item()
-                    
-                    pred_boxes, pred_scores = decode_predictions(
-                        outputs['hm'], outputs['wh'], outputs['reg'], threshold=0.3
-                    )
-                    
-                    if len(pred_boxes) > 0:
-                        gt_boxes, _ = decode_predictions(
-                            gt_hm, gt_wh, gt_reg, threshold=0.3
-                        )
-                        
-                        if len(gt_boxes) > 0:
-                            ap, miou = calculate_map_and_iou(
-                                pred_boxes.cpu().numpy(),
-                                gt_boxes.cpu().numpy(),
-                                iou_threshold=0.5
-                            )
-                            all_aps.append(ap)
-                            all_ious.append(miou)
-                    
-                    val_loop.set_postfix(loss=f"{batch_loss.item():.4f}")
-            
-            avg_val_loss = val_loss / len(val_loader)
-            avg_map = np.mean(all_aps) if all_aps else 0.0
-            avg_miou = np.mean(all_ious) if all_ious else 0.0
-            
+                for batch in tqdm(val_loader,
+                                  desc=f'  VAL Epoch {epoch+1}', leave=False):
+                    imgs    = batch['image'].to(device)
+                    gt_hm   = batch['hm'].to(device)
+                    gt_wh   = batch['wh'].to(device)
+                    gt_reg  = batch['reg'].to(device)
+                    gt_mask = batch['reg_mask'].to(device)
+
+                    out = model(imgs)
+                    hm_l  = focal_loss(out['hm'], gt_hm)
+                    wh_l  = cfg['wh_w']    * reg_l1_loss(out['wh'],  gt_wh,  gt_mask)
+                    reg_l = cfg['reg_w']   * reg_l1_loss(out['reg'], gt_reg, gt_mask)
+                    val_loss_acc += (cfg['focal_w'] * hm_l + wh_l + reg_l).item()
+
+            avg_val_loss = val_loss_acc / len(val_loader)
+            scheduler.step(avg_val_loss)
+
+            # Full metric eval (mAP, mIoU, Distance MAE)
+            full_metrics = evaluate_centernet_model(
+                model, val_loader, label_dir, device,
+                iou_thresh=0.5, score_thresh=0.3,
+            )
+            avg_map  = full_metrics['mAP']
+            avg_miou = full_metrics['mIoU']
+            dist_mae = full_metrics['distance_mae']
+
             history['val_loss'].append(avg_val_loss)
             history['val_map'].append(avg_map)
             history['val_miou'].append(avg_miou)
-            
-            # Print summary
-            print(f"\n{'='*80}")
-            print(f"EPOCH {epoch+1}/{NUM_EPOCHS} SUMMARY")
-            print(f"{'='*80}")
-            print(f"Train Loss: {avg_train_loss:.4f} (HM: {avg_hm_loss:.4f}, WH: {avg_wh_loss:.4f}, Reg: {avg_reg_loss:.4f})")
-            print(f"Val Loss: {avg_val_loss:.4f}")
-            print(f"Val mAP: {avg_map:.4f} | Val mIoU: {avg_miou:.4f}")
-            print(f"{'='*80}\n")
-            
-            # Save best models
+
+            print(f'\n  ── Epoch {epoch+1} ──')
+            print(f'     Train Loss : {history["train_loss"][-1]:.4f}')
+            print(f'     Val Loss   : {avg_val_loss:.4f}')
+            print(f'     mAP        : {avg_map:.4f}')
+            print(f'     mIoU       : {avg_miou:.4f}')
+            mae_str = f'{dist_mae:.2f} m' if dist_mae is not None else 'N/A'
+            print(f'     Dist MAE   : {mae_str}')
+
+            # ── save best checkpoints ────────────────────────────────────────
+            os.makedirs(CHECKPOINT_DIR, exist_ok=True)
             if avg_val_loss < best_val_loss:
                 best_val_loss = avg_val_loss
-                best_loss_path = os.path.join(CHECKPOINT_DIR, 'centernet_best_loss.pth')
-                torch.save(model.state_dict(), best_loss_path)
-                print(f"[] Saved best loss model: {best_loss_path}")
-            
+                p = os.path.join(CHECKPOINT_DIR,
+                                 f'{cfg["name"]}_best_loss.pth')
+                torch.save(model.state_dict(), p)
+                print(f'     [✓] Saved best loss → {p}')
+
             if avg_map > best_map:
                 best_map = avg_map
-                best_map_path = os.path.join(CHECKPOINT_DIR, 'centernet_best_map.pth')
-                torch.save(model.state_dict(), best_map_path)
-                print(f"[] Saved best mAP model: {best_map_path}")
-            
-            # Check early stopping
-            metric_value = {
-                'val_loss': avg_val_loss,
-                'val_map': avg_map,
-                'val_miou': avg_miou
-            }[es_metric]
-            
-            early_stopping.step(metric_value, epoch, model)
-            
-            if early_stopping.should_stop:
-                print(f"\n[] Training stopped at epoch {epoch+1}")
+                p = os.path.join(CHECKPOINT_DIR,
+                                 f'{cfg["name"]}_best_map.pth')
+                torch.save(model.state_dict(), p)
+                print(f'     [✓] Saved best mAP  → {p}')
+
+            es_val = {'val_loss': avg_val_loss,
+                      'val_map': avg_map,
+                      'val_miou': avg_miou}[es_metric]
+            es.step(es_val, epoch, model)
+            if es.should_stop:
                 break
         else:
-            print(f"[] Epoch {epoch+1}: Skip validation")
-        
-        # Save periodic checkpoints
+            print(f'  Epoch {epoch+1}: training only (no validation this epoch)')
+
+        # ── periodic checkpoint ──────────────────────────────────────────────
         if (epoch + 1) % 5 == 0:
-            ckpt_path = os.path.join(CHECKPOINT_DIR, f'centernet_epoch_{epoch+1}.pth')
-            torch.save(model.state_dict(), ckpt_path)
-            print(f"[] Checkpoint saved: {ckpt_path}")
+            p = os.path.join(CHECKPOINT_DIR,
+                             f'{cfg["name"]}_epoch_{epoch+1}.pth')
+            torch.save(model.state_dict(), p)
 
-    # ===== FINALIZATION =====
-    if early_stopping.best_weights is not None:
-        early_stopping.restore_best_weights(model)
-        best_weights_path = os.path.join(CHECKPOINT_DIR, 'centernet_best_weights.pth')
-        torch.save(model.state_dict(), best_weights_path)
-        print(f"\n[] Saved best weights: {best_weights_path}")
-    
-    # Save final model
-    final_path = os.path.join(CHECKPOINT_DIR, 'centernet_final.pth')
-    torch.save(model.state_dict(), final_path)
-    print(f"[] Saved final model: {final_path}")
-    
-    # Save training history
-    history_file = os.path.join(
-        CHECKPOINT_DIR,
-        f'training_history_{datetime.now().strftime("%Y%m%d_%H%M%S")}.json'
+    # ── restore & save best weights ──────────────────────────────────────────
+    es.restore_best_weights(model)
+    p = os.path.join(CHECKPOINT_DIR, f'{cfg["name"]}_best_weights.pth')
+    torch.save(model.state_dict(), p)
+    print(f'\n  [✓] Final best weights → {p}')
+
+    return model, history
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# GRID SEARCH ENTRY POINT
+# ═══════════════════════════════════════════════════════════════════════════
+def run_grid_search(data_dir=None, num_epochs=None, seed=42,
+                    val_interval=None, early_stopping_patience=None,
+                    es_metric=None):
+    """
+    Run the full grid search: train 3 configs, evaluate, compare, plot.
+
+    Args:
+        data_dir    : str  path to KITTI training folder (image_2, label_2)
+        num_epochs  : int  epochs per config (defaults to config.py value)
+        seed        : int  RNG seed for 80/20 split
+    """
+    data_dir  = data_dir  or DATA_DIR
+    label_dir = os.path.join(data_dir, 'label_2')
+
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    print(f'\n[*] Device : {device}')
+    print(f'[*] Data   : {data_dir}')
+
+    # ── 80/20 random split ───────────────────────────────────────────────────
+    # Use KittiWithStem so that img_stem is available in every batch
+    base_train = KittiWithStem(root_dir=data_dir, split='train')
+    base_val   = KittiWithStem(root_dir=data_dir, split='val')
+
+    all_files = sorted(
+        glob.glob(os.path.join(data_dir, 'image_2', '*.png'))
     )
-    with open(history_file, 'w') as f:
-        json.dump(history, f, indent=4)
-    print(f"[] Saved training history: {history_file}")
-    
-    print("\n[] TRAINING COMPLETE!")
-    print(f"\n[Summary Statistics:]")
-    print(f"  Total Epochs: {len(history['train_loss'])}")
-    print(f"  Best Val Loss: {min(history['val_loss']):.4f}")
-    print(f"  Best Val mAP: {max(history['val_map']):.4f}")
-    print(f"  Best Val mIoU: {max(history['val_miou']):.4f}")
-    
-    return history
+    random.seed(seed)
+    shuffled  = all_files[:]
+    random.shuffle(shuffled)
+    n_train   = int(len(shuffled) * 0.8)
+    train_files, val_files = shuffled[:n_train], shuffled[n_train:]
+
+    base_train.image_files = train_files
+    base_val.image_files   = val_files
+
+    print(f'[*] Split  : {len(train_files)} train | {len(val_files)} val '
+          f'(seed={seed})')
+
+    # ── train each config ────────────────────────────────────────────────────
+    all_histories   = []
+    all_models      = []
+    config_names    = [c['name'] for c in GRID_CONFIGS]
+    metric_results  = {}
+
+    for cfg in GRID_CONFIGS:
+        model, history = train_one_config(
+            cfg         = cfg,
+            train_dataset = base_train,
+            val_dataset   = base_val,
+            label_dir     = label_dir,
+            device        = device,
+            num_epochs    = num_epochs,
+            val_interval  = val_interval,
+            early_stopping_patience = early_stopping_patience,
+            es_metric     = es_metric,
+        )
+        all_histories.append(history)
+        all_models.append(model)
+
+    # ── final validation evaluation for each config ──────────────────────────
+    print('\n\n' + '=' * 70)
+    print('  FINAL GRID-SEARCH EVALUATION')
+    print('=' * 70)
+
+    # Shared val loader for final eval
+    final_val_loader = DataLoader(
+        base_val,
+        batch_size=4,
+        shuffle=False,
+        num_workers=NUM_WORKERS,
+        pin_memory=True,
+    )
+
+    for cfg, model in zip(GRID_CONFIGS, all_models):
+        metrics = evaluate_centernet_model(
+            model, final_val_loader, label_dir, device,
+            iou_thresh=0.5, score_thresh=0.3,
+        )
+        metric_results[cfg['name']] = metrics
+
+        print(f'\n  ── {cfg["name"]} ──')
+        print(f'     mAP          : {metrics["mAP"]:.4f}')
+        for cls, ap in metrics['per_class_AP'].items():
+            print(f'       {cls:<12}: {ap:.4f}')
+        print(f'     mIoU         : {metrics["mIoU"]:.4f}')
+        mae = metrics['distance_mae']
+        print(f'     Distance MAE : {f"{mae:.2f} m" if mae is not None else "N/A"}')
+
+    # ── pick the winner ──────────────────────────────────────────────────────
+    best_cfg = max(
+        metric_results,
+        key=lambda k: (
+            metric_results[k]['mAP']
+            + metric_results[k]['mIoU']
+            - (metric_results[k]['distance_mae'] or 100) / 100
+        )
+    )
+    print(f'\n[★] Best overall config: {best_cfg}')
+
+    # Save best weights as canonical checkpoint
+    best_idx   = config_names.index(best_cfg)
+    best_model = all_models[best_idx]
+    best_path  = os.path.join(CHECKPOINT_DIR, 'centernet_best_weights.pth')
+    torch.save(best_model.state_dict(), best_path)
+    print(f'[✓] Saved best overall model → {best_path}')
+
+    # ── save history & metrics to JSON ──────────────────────────────────────
+    ts          = datetime.now().strftime('%Y%m%d_%H%M%S')
+    results_dir = os.path.join(CHECKPOINT_DIR, f'grid_search_{ts}')
+    os.makedirs(results_dir, exist_ok=True)
+
+    for cfg, hist in zip(GRID_CONFIGS, all_histories):
+        hist_path = os.path.join(results_dir, f'{cfg["name"]}_history.json')
+        with open(hist_path, 'w') as f:
+            json.dump(hist, f, indent=2)
+
+    metrics_path = os.path.join(results_dir, 'metric_results.json')
+    with open(metrics_path, 'w') as f:
+        json.dump(metric_results, f, indent=2)
+    print(f'[✓] Results saved → {results_dir}')
+
+    # ── plots ────────────────────────────────────────────────────────────────
+    plot_dir = os.path.join(results_dir, 'plots')
+    plot_all(all_histories, config_names, metric_results, plot_dir)
+    print(f'[✓] Plots saved   → {plot_dir}')
+
+    return all_histories, metric_results
 
 
+# ═══════════════════════════════════════════════════════════════════════════
+# MAIN
+# ═══════════════════════════════════════════════════════════════════════════
 if __name__ == '__main__':
-    print("\n" + "="*80)
-    print("CENTERNET TRAINING SCRIPT")
-    print("Classes: Car, Van, Truck, Pedestrian, Cyclist, Other")
-    print("="*80)
-    
-    # Start training
-    history = train(
-        val_interval=VAL_INTERVAL,
-        early_stopping_patience=EARLY_STOPPING_PATIENCE,
-        es_metric=ES_METRIC
+    print('\n' + '=' * 70)
+    print('  CENTERNET GRID SEARCH TRAINING')
+    print('  Classes: Car, Van, Truck, Pedestrian, Cyclist')
+    print('  Split  : random 80% train / 20% val')
+    print('  Configs: 3 (Balanced, Detection-focused, Regression-focused)')
+    print('=' * 70)
+
+    run_grid_search(
+        data_dir              = DATA_DIR,
+        num_epochs            = NUM_EPOCHS,
+        seed                  = 42,
+        val_interval          = VAL_INTERVAL,
+        early_stopping_patience = EARLY_STOPPING_PATIENCE,
+        es_metric             = ES_METRIC,
     )

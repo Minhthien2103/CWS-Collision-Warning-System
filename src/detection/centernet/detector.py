@@ -14,7 +14,7 @@ from torchvision import transforms as T
 import numpy as np
 
 from src.detection.base_detector import BaseDetector
-from src.config import BASE_PATH, CHECKPOINT_PATH, NUM_CLASSES, SCORE_THRESH
+from src.config import CENTERNET_CHECKPOINT_PATH, NUM_CLASSES, SCORE_THRESH
 
 
 class CenterNetResNet18(nn.Module):
@@ -172,7 +172,7 @@ class CenterNetDetector(BaseDetector):
         Returns:
             Path to checkpoint file or None if not found
         """
-        checkpoint_dir = CHECKPOINT_PATH
+        checkpoint_dir = CENTERNET_CHECKPOINT_PATH
         if not os.path.exists(checkpoint_dir):
             return None
 
