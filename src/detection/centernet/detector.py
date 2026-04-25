@@ -14,7 +14,7 @@ from torchvision import transforms as T
 import numpy as np
 
 from src.detection.base_detector import BaseDetector
-from src.config import BASE_PATH, NUM_CLASSES, SCORE_THRESH
+from src.config import BASE_PATH, CHECKPOINT_PATH, NUM_CLASSES, SCORE_THRESH
 
 
 class CenterNetResNet18(nn.Module):
@@ -167,21 +167,21 @@ class CenterNetDetector(BaseDetector):
 
     def _find_checkpoint(self):
         """
-        Find latest checkpoint in checkpoints directory
-        
+        Find latest checkpoint in checkpoints/centernet/ directory
+
         Returns:
             Path to checkpoint file or None if not found
         """
-        checkpoint_dir = os.path.join(BASE_PATH, 'checkpoints')
+        checkpoint_dir = CHECKPOINT_PATH
         if not os.path.exists(checkpoint_dir):
             return None
-        
+
         # Try best model first
         best_path = os.path.join(checkpoint_dir, 'centernet_best_weights.pth')
         if os.path.exists(best_path):
             return best_path
-        
-        # Otherwise find latest
+
+        # Otherwise find latest centernet checkpoint
         files = glob.glob(os.path.join(checkpoint_dir, 'centernet*.pth'))
         return max(files, key=os.path.getmtime) if files else None
 
@@ -222,6 +222,19 @@ class CenterNetDetector(BaseDetector):
         image = image.resize(self.input_size)
         tensor = self.transform(image)
         return tensor.to(self.device)
+
+    def inference(self, preprocessed_input):
+        """
+        Run the CenterNet model forward pass.
+
+        Args:
+            preprocessed_input: torch.Tensor [C, H, W] on self.device
+
+        Returns:
+            dict with keys 'hm', 'wh', 'reg'
+        """
+        with torch.no_grad():
+            return self.model(preprocessed_input.unsqueeze(0))
 
     def decode_centernet(self, hm, wh, reg, threshold=0.15, keep_top_k=200):
         """
