@@ -216,3 +216,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Checkpoints
+checkpoints/
+
+# Data
+data/kitti/
+
+# Video
+src/demo/demo_video/vid/
