@@ -355,7 +355,6 @@ def train_one_config(cfg, train_dataset, val_dataset, label_dir, device,
             # Full metric eval (mAP, mIoU, Distance MAE)
             full_metrics = evaluate_centernet_model(
                 model, val_loader, label_dir, device,
-                calib_dir=CALIB_DIR,
                 iou_thresh=0.5, score_thresh=0.3,
             )
             avg_map  = full_metrics['mAP']

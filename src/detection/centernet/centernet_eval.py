@@ -17,7 +17,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from src.evaluation.eval_metrics import compute_metrics, compute_distance_mae
+from src.evaluation.eval_metrics import compute_iou, compute_metrics, compute_distance_mae
 from src.utils.depth_estimator import DepthEstimator
 from src.utils.constants import Calibration
 
@@ -191,11 +191,13 @@ def load_kitti_gt_depth(label_path: str) -> list:
             if cls_name not in CLASS_IDS:
                 continue
             try:
+                # [4] [5] [6] [7] are x1, y1, x2, y2 in original image pixels
+                orig_box = [float(parts[4]), float(parts[5]), float(parts[6]), float(parts[7])]
                 depth = float(parts[13])
             except ValueError:
                 continue
             if depth > 0:
-                entries.append((CLASS_IDS[cls_name], depth))
+                entries.append((CLASS_IDS[cls_name], orig_box, depth))
 
     return entries
 
@@ -372,27 +374,52 @@ def evaluate_centernet_model(model,
         num_classes     = NUM_CLASSES,
         class_names     = CLASS_NAMES,
         iou_thresh      = iou_thresh,
-        depth_estimator = shared_estimator,
-        gt_depths       = all_gt_depths,
     )
 
     # \u2500\u2500 Compute Distance MAE using per-image calibrated estimators \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
-    # compute_distance_mae accepts a single shared estimator, so we compute
-    # per-image directly here using the exact image-space predictions.
+    # We must match predictions to GT boxes using IoU to calculate distance
+    # errors correctly. GT boxes from text files are in original KITTI resolution.
     abs_errors = []
-    for pred_img, img_depths, est in zip(all_preds_img, all_gt_depths, all_estimators):
-        if not img_depths or not pred_img['boxes'].shape[0]:
+    
+    # Pre-calculate scaling factors from 512x512 back to original KITTI size
+    scale_x = _KITTI_ORIG_W / _MODEL_W
+    scale_y = _KITTI_ORIG_H / _MODEL_H
+    
+    for pred_img, img_gt_list, est in zip(all_preds_img, all_gt_depths, all_estimators):
+        if not img_gt_list or not pred_img['boxes'].shape[0]:
             continue
-        for cls_id, gt_depth in img_depths:
-            # Find the highest-confidence prediction of this class
-            mask = pred_img['classes'] == cls_id
+            
+        # Scale all predicted boxes for this image back to original KITTI coords
+        preds_orig_boxes = pred_img['boxes'].copy()
+        preds_orig_boxes[:, [0, 2]] *= scale_x
+        preds_orig_boxes[:, [1, 3]] *= scale_y
+        
+        for gt_cls_id, gt_box, gt_depth in img_gt_list:
+            # Filter predictions to this class
+            mask = pred_img['classes'] == gt_cls_id
             if not mask.any():
                 continue
-            best_idx = int(pred_img['scores'][mask].argmax())
-            box = pred_img['boxes'][mask][best_idx]
-            pred_depth = est.estimate_depth(box, cls_id)
-            if pred_depth > 0:
-                abs_errors.append(abs(pred_depth - gt_depth))
+                
+            cls_preds_orig = preds_orig_boxes[mask]
+            cls_preds_512  = pred_img['boxes'][mask]
+            
+            # Find the best matching prediction by IoU
+            best_iou = 0.0
+            best_idx = -1
+            
+            for i, p_box in enumerate(cls_preds_orig):
+                iou = compute_iou(gt_box, p_box.tolist())
+                if iou > best_iou:
+                    best_iou = iou
+                    best_idx = i
+                    
+            if best_iou >= iou_thresh:
+                # Estimate depth using the 512x512 box because DepthEstimator
+                # was configured for the 512x512 space
+                box_512 = cls_preds_512[best_idx]
+                pred_depth = est.estimate_depth(box_512, gt_cls_id)
+                if pred_depth > 0:
+                    abs_errors.append(abs(pred_depth - gt_depth))
 
     metrics['distance_mae'] = float(np.mean(abs_errors)) if abs_errors else None
 

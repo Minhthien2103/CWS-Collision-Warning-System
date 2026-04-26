@@ -202,7 +202,10 @@ def compute_distance_mae(all_preds: list,
         p_scores  = np.asarray(pred['scores'])  if len(pred['scores'])  else np.empty((0,))
         p_classes = np.asarray(pred['classes']) if len(pred['classes']) else np.empty((0,), dtype=int)
 
-        for cls_id, gt_depth in img_gt_depths:
+        for gt_item in img_gt_depths:
+            cls_id = gt_item[0]
+            gt_depth = gt_item[-1]
+            
             # Filter predictions to this class
             cls_mask   = p_classes == cls_id
             cls_boxes  = p_boxes[cls_mask]
