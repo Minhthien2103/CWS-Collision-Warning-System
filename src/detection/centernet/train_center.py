@@ -60,7 +60,7 @@ from src.evaluation.plotter import plot_all
 from config import (
     DATA_DIR, CHECKPOINT_DIR, NUM_CLASSES, NUM_EPOCHS, NUM_WORKERS,
     VAL_INTERVAL, EARLY_STOPPING_PATIENCE, ES_METRIC,
-    CLASS_NAMES
+    CLASS_NAMES, CALIB_DIR
 )
 
 
@@ -355,6 +355,7 @@ def train_one_config(cfg, train_dataset, val_dataset, label_dir, device,
             # Full metric eval (mAP, mIoU, Distance MAE)
             full_metrics = evaluate_centernet_model(
                 model, val_loader, label_dir, device,
+                calib_dir=CALIB_DIR,
                 iou_thresh=0.5, score_thresh=0.3,
             )
             avg_map  = full_metrics['mAP']

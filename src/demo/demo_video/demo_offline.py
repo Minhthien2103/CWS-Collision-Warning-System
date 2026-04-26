@@ -471,7 +471,7 @@ def run_demo_video(video_path):
 
 
 if __name__ == '__main__':
-    video_path = os.path.join(BASE_PATH, 'demo', 'demo_video', 'vid', 'demo_video_2.mp4')
+    video_path = os.path.join(BASE_PATH, 'demo', 'demo_video', 'vid', 'vid_2.mp4')
     
     if not os.path.exists(video_path):
         print(f"Error: Video file '{video_path}' not found.")
