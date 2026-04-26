@@ -10,6 +10,9 @@ PROJECT_ROOT = os.path.dirname(BASE_PATH)
 CHECKPOINT_PATH = os.path.join(PROJECT_ROOT, "checkpoints")
 DATA_PATH = os.path.join(PROJECT_ROOT, "data")
 
+# Per-model checkpoint sub-directories
+CENTERNET_CHECKPOINT_PATH = os.path.join(CHECKPOINT_PATH, "centernet")
+
 RAW_DATA_PATH = os.path.join(DATA_PATH, "kitti_raw")
 SEQ_PATH = os.path.join(
     RAW_DATA_PATH,
