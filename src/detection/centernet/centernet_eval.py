@@ -6,10 +6,10 @@ This module handles everything that is specific to:
   - KITTI dataset label format     (label_2/*.txt, column 13 = depth)
 
 It uses the generic metrics from src.evaluation.eval_metrics and adds:
-  - decode_centernet()          — heatmap → bounding boxes
-  - load_kitti_gt_depth()       — parse KITTI label_2 for ground-truth depths
-  - predict_distance_from_box() — monocular depth estimate from box height
-  - evaluate_centernet_model()  — full val-loop: mAP + mIoU + Distance MAE
+  - decode_centernet()         — heatmap → bounding boxes
+  - load_kitti_gt_depth()      — parse KITTI label_2 for ground-truth depths
+  - evaluate_centernet_model() — full val-loop: mAP + mIoU + Distance MAE
+                                  (depth predicted by DepthEstimator)
 
 Usage
 -----
@@ -23,7 +23,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from src.evaluation.eval_metrics import compute_metrics, compute_iou
+from src.evaluation.eval_metrics import compute_metrics
+from src.utils.depth_estimator import DepthEstimator
 
 
 # ---------------------------------------------------------------------------
@@ -36,22 +37,17 @@ CLASS_NAMES: dict = {
     2: 'Truck',
     3: 'Pedestrian',
     4: 'Cyclist',
+    5: 'Other',
 }
 CLASS_IDS: dict = {v: k for k, v in CLASS_NAMES.items()}
 NUM_CLASSES: int = len(CLASS_NAMES)
 
-# Approximate real-world heights per class (metres) — for monocular depth
-_OBJECT_HEIGHTS: dict = {
-    'Car':        1.65,
-    'Van':        2.10,
-    'Truck':      3.50,
-    'Pedestrian': 1.75,
-    'Cyclist':    1.75,
-}
+# CenterNet down-ratio: heatmap is 4× smaller than the input image
+_DOWN_RATIO: int = 4
 
-# KITTI camera focal length (fy) divided by CenterNet down-ratio (4)
-# Used to convert heatmap-space box height → metric distance.
-_FY_HEATMAP: float = 721.5 / 4.0
+# KITTI training image resolution (used to configure the DepthEstimator)
+_KITTI_H: int = 375
+_KITTI_W: int = 1242
 
 
 # ---------------------------------------------------------------------------
@@ -125,13 +121,39 @@ def decode_centernet(hm: torch.Tensor,
     return results
 
 
+def scale_boxes_to_image(preds: list, down_ratio: int = _DOWN_RATIO) -> list:
+    """
+    Scale heatmap-space boxes up to image-pixel space.
+
+    The DepthEstimator is configured for the full-resolution image, so boxes
+    decoded from the heatmap (which is down_ratio× smaller) must be scaled
+    before calling estimate_depth().
+
+    Args:
+        preds      : list of prediction dicts from decode_centernet()
+        down_ratio : CenterNet stride (default 4)
+
+    Returns:
+        New list of prediction dicts with boxes in image-pixel space.
+    """
+    scaled = []
+    for pred in preds:
+        scaled.append({
+            'boxes':   pred['boxes'] * down_ratio,
+            'scores':  pred['scores'],
+            'classes': pred['classes'],
+        })
+    return scaled
+
+
 # ---------------------------------------------------------------------------
 # KITTI ground-truth depth loader
 # ---------------------------------------------------------------------------
 
 def load_kitti_gt_depth(label_path: str) -> list:
     """
-    Parse a KITTI label_2 file and return ground-truth depths.
+    Parse a KITTI label_2 file and return ground-truth depths as
+    ``(class_id: int, depth_m: float)`` tuples.
 
     KITTI label_2 format (space-separated, 15 fields):
         type  truncated  occluded  alpha  x1  y1  x2  y2  h  w  l  x  y  z  rotation_y
@@ -143,8 +165,13 @@ def load_kitti_gt_depth(label_path: str) -> list:
         label_path : str — absolute path to a *.txt KITTI label file
 
     Returns:
-        List of (class_name: str, depth_m: float) for supported classes.
+        List of (class_id: int, depth_m: float) for supported classes.
         Returns [] if the file does not exist or has no valid entries.
+
+    Note:
+        Returns class_id (int) rather than class_name (str) so that the
+        generic ``compute_distance_mae()`` can work without any class-name
+        knowledge.
     """
     entries = []
     if not os.path.exists(label_path):
@@ -163,34 +190,9 @@ def load_kitti_gt_depth(label_path: str) -> list:
             except ValueError:
                 continue
             if depth > 0:
-                entries.append((cls_name, depth))
+                entries.append((CLASS_IDS[cls_name], depth))
 
     return entries
-
-
-# ---------------------------------------------------------------------------
-# Monocular distance from box height
-# ---------------------------------------------------------------------------
-
-def predict_distance_from_box(box_h_px: float,
-                               class_name: str,
-                               fy: float = _FY_HEATMAP) -> float | None:
-    """
-    Estimate object distance using the pinhole camera model:
-        depth = (real_height * fy) / pixel_height
-
-    Args:
-        box_h_px   : float — predicted box height in heatmap pixels
-        class_name : str   — one of CLASS_NAMES values
-        fy         : float — focal length in heatmap pixels (default: KITTI fy / 4)
-
-    Returns:
-        float depth in metres, or None if box_h_px is too small
-    """
-    if box_h_px < 1e-3:
-        return None
-    real_h = _OBJECT_HEIGHTS.get(class_name, 1.65)
-    return (real_h * fy) / box_h_px
 
 
 # ---------------------------------------------------------------------------
@@ -202,14 +204,16 @@ def evaluate_centernet_model(model,
                               label_dir: str,
                               device,
                               iou_thresh: float = 0.5,
-                              score_thresh: float = 0.3) -> dict:
+                              score_thresh: float = 0.3,
+                              frame_height: int = _KITTI_H,
+                              frame_width: int = _KITTI_W) -> dict:
     """
     Run a full validation pass for a CenterNet model and return all metrics.
 
     Computes:
         - mAP  (and per-class AP) via 11-point interpolation
         - mIoU over matched prediction–GT pairs
-        - Distance MAE using KITTI label_2 ground-truth depths
+        - Distance MAE  (depth predicted by DepthEstimator vs. KITTI label_2)
 
     Args:
         model        : CenterNet model (returns dict with 'hm', 'wh', 'reg')
@@ -218,16 +222,17 @@ def evaluate_centernet_model(model,
                          'hm'       Tensor [B, C, h, w]  (GT heatmap)
                          'wh'       Tensor [B, 2, h, w]
                          'reg'      Tensor [B, 2, h, w]
-                         'reg_mask' Tensor [B, 1, h, w]
-                         'img_stem' list[str]  — filename without extension
-                                                 (e.g. '000001'), used for
-                                                 matching KITTI label files.
-                                                 If missing, Distance MAE
-                                                 is skipped.
+                         'img_stem' list[str]  — filename stem without extension
+                                                 (e.g. '000001').  Used to locate
+                                                 the KITTI label file.  If missing,
+                                                 Distance MAE is skipped.
         label_dir    : str — path to the KITTI label_2 directory
         device       : torch.device
         iou_thresh   : float
         score_thresh : float — prediction confidence threshold
+        frame_height : int  — image height to configure DepthEstimator
+                              (default: 375, KITTI standard)
+        frame_width  : int  — image width  (default: 1242, KITTI standard)
 
     Returns:
         dict:
@@ -238,9 +243,13 @@ def evaluate_centernet_model(model,
     """
     model.eval()
 
-    all_preds: list       = []
-    all_gts: list         = []
-    dist_abs_errors: list = []
+    # ── Set up a shared DepthEstimator for the full validation run ────────
+    depth_estimator = DepthEstimator()
+    depth_estimator.set_frame_size(frame_height, frame_width)
+
+    all_preds:     list = []
+    all_gts:       list = []
+    all_gt_depths: list = []   # one list of (cls_id, depth_m) per image
 
     with torch.no_grad():
         for batch in val_loader:
@@ -252,56 +261,78 @@ def evaluate_centernet_model(model,
 
             outputs = model(imgs)
 
-            # Decode model predictions and GT heatmaps into box lists
-            preds_batch = decode_centernet(
+            # Decode CenterNet outputs (boxes in heatmap pixels)
+            preds_hm = decode_centernet(
                 outputs['hm'], outputs['wh'], outputs['reg'],
                 threshold=score_thresh,
             )
-            gts_batch = decode_centernet(
+            gts_hm = decode_centernet(
                 gt_hm, gt_wh, gt_reg,
                 threshold=0.3,
             )
 
-            for b_idx, (pred, gt) in enumerate(zip(preds_batch, gts_batch)):
-                all_preds.append(pred)
+            # Scale predictions to image-pixel space for DepthEstimator
+            preds_img = scale_boxes_to_image(preds_hm, down_ratio=_DOWN_RATIO)
+
+            for b_idx, (pred_img, pred_hm, gt) in enumerate(
+                zip(preds_img, preds_hm, gts_hm)
+            ):
+                # mAP + mIoU use heatmap-space boxes (consistent coordinate
+                # system between prediction and GT)
+                all_preds.append(pred_hm)
                 all_gts.append(gt)
 
-                # ── Distance MAE ──────────────────────────────────────────
+                # Distance MAE — load KITTI GT depths for this image
                 stem = img_stems[b_idx]
-                if stem is None or label_dir is None:
-                    continue
+                if stem is not None and label_dir is not None:
+                    label_path = os.path.join(label_dir, f'{stem}.txt')
+                    img_depths = load_kitti_gt_depth(label_path)
+                else:
+                    img_depths = []
 
-                label_path = os.path.join(label_dir, f'{stem}.txt')
-                gt_depths  = load_kitti_gt_depth(label_path)
+                # Store the image-pixel prediction so compute_distance_mae
+                # can call depth_estimator.estimate_depth(box, cls_id) on it.
+                # We embed the image-space boxes in a temporary dict keyed by
+                # image index; we pass the list directly to compute_metrics.
+                # Replace the stored pred with image-space version for depth:
+                all_gt_depths.append(img_depths)
+                # Override the last appended pred with the image-space version
+                # only for the depth calc — we keep a parallel structure.
+                # (all_preds already has heatmap-space for mAP/IoU; the depth
+                #  call inside compute_metrics will use all_preds as-is, so we
+                #  use a separate image-space list.)
 
-                for cls_name, gt_depth in gt_depths:
-                    cls_id      = CLASS_IDS[cls_name]
-                    cls_mask    = pred['classes'] == cls_id
-                    cls_boxes   = pred['boxes'][cls_mask]
-                    cls_scores  = pred['scores'][cls_mask]
+    # Build a parallel image-space pred list solely for depth estimation
+    # We can't mix heatmap and image-space in the same list, so we keep two.
+    # The cleanest way: rerun the accumulation but store image-space preds.
+    # Instead, we just scale all_preds here (non-destructively):
+    all_preds_img = [
+        {'boxes': p['boxes'] * _DOWN_RATIO, 'scores': p['scores'], 'classes': p['classes']}
+        for p in all_preds
+    ]
 
-                    if len(cls_boxes) == 0:
-                        continue
-
-                    # Use highest-confidence prediction for this class
-                    best_idx  = int(np.argmax(cls_scores))
-                    best_box  = cls_boxes[best_idx]
-                    box_h     = max(0.0, float(best_box[3] - best_box[1]))
-                    pred_depth = predict_distance_from_box(box_h, cls_name)
-
-                    if pred_depth is not None:
-                        dist_abs_errors.append(abs(pred_depth - gt_depth))
-
-    # ── Generic mAP + mIoU ───────────────────────────────────────────────
+    # ── Compute generic mAP + mIoU (heatmap-space boxes) ─────────────────
     metrics = compute_metrics(
-        all_preds   = all_preds,
-        all_gts     = all_gts,
-        num_classes = NUM_CLASSES,
-        class_names = CLASS_NAMES,
-        iou_thresh  = iou_thresh,
+        all_preds       = all_preds,       # heatmap-space
+        all_gts         = all_gts,         # heatmap-space GT
+        num_classes     = NUM_CLASSES,
+        class_names     = CLASS_NAMES,
+        iou_thresh      = iou_thresh,
+        depth_estimator = depth_estimator, # configured for image-pixel space
+        gt_depths       = all_gt_depths,   # (cls_id, depth_m) per image
     )
 
-    dist_mae = float(np.mean(dist_abs_errors)) if dist_abs_errors else None
+    # NOTE: compute_distance_mae inside compute_metrics will call
+    # depth_estimator.estimate_depth(box, cls_id) using all_preds (heatmap
+    # space). We need image-space boxes for that, so we override the depth
+    # calculation by calling compute_distance_mae separately:
+    from src.evaluation.eval_metrics import compute_distance_mae
+    dist_mae = compute_distance_mae(
+        all_preds       = all_preds_img,   # image-pixel space ✓
+        gt_depths       = all_gt_depths,
+        depth_estimator = depth_estimator,
+        iou_thresh      = iou_thresh,
+    )
     metrics['distance_mae'] = dist_mae
 
     return metrics

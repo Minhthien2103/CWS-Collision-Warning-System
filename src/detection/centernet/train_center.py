@@ -27,6 +27,14 @@ import os
 os.environ['KMP_DUPLICATE_LIB_OK'] = 'True'
 
 import sys
+
+# ── Make project root importable regardless of how the script is launched ──
+_PROJECT_ROOT = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), '..', '..', '..')
+)
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
+
 import random
 import json
 import glob
@@ -41,8 +49,10 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader, Subset
 from tqdm import tqdm
 
+import warnings
+warnings.filterwarnings("ignore")
+
 # ── local imports ────────────────────────────────────────────────────────────
-# Run from the project root:  python -m src.detection.centernet.train_center
 from model import get_model
 from src.detection.centernet.dataset_preprocess import KittiCenterNetDataset
 from src.detection.centernet.centernet_eval import evaluate_centernet_model
@@ -425,21 +435,34 @@ def run_grid_search(data_dir=None, num_epochs=None, seed=42,
     print(f'[*] Data   : {data_dir}')
 
     # ── 80/20 random split ───────────────────────────────────────────────────
-    # Use KittiWithStem so that img_stem is available in every batch
-    base_train = KittiWithStem(root_dir=data_dir, split='train')
-    base_val   = KittiWithStem(root_dir=data_dir, split='val')
-
+    # Discover ALL png files first, then shuffle-split, then build datasets.
+    # We pass split='train' just to skip the internal auto-split; we override
+    # image_files immediately after so the DataLoader sees the right count.
     all_files = sorted(
         glob.glob(os.path.join(data_dir, 'image_2', '*.png'))
     )
+    if len(all_files) == 0:
+        raise FileNotFoundError(
+            f'[ERROR] No PNG files found in {os.path.join(data_dir, "image_2")}\n'
+            f'        Please check that DATA_DIR in config.py points to the '
+            f'KITTI training folder that contains image_2/ and label_2/.'
+        )
+
     random.seed(seed)
     shuffled  = all_files[:]
     random.shuffle(shuffled)
     n_train   = int(len(shuffled) * 0.8)
-    train_files, val_files = shuffled[:n_train], shuffled[n_train:]
+    train_files = shuffled[:n_train]
+    val_files   = shuffled[n_train:]
 
-    base_train.image_files = train_files
-    base_val.image_files   = val_files
+    # Build two dataset objects, then immediately override their file lists
+    # BEFORE any DataLoader touches them (DataLoader reads len() at __init__).
+    base_train = KittiWithStem(root_dir=data_dir, split='train')
+    base_train.image_files = train_files   # override the auto-split list
+
+    base_val = KittiWithStem(root_dir=data_dir, split='train')
+    base_val.image_files = val_files       # same here — split='train' avoids
+                                           # the constructor cutting the list again
 
     print(f'[*] Split  : {len(train_files)} train | {len(val_files)} val '
           f'(seed={seed})')
