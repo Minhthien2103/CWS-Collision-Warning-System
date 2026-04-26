@@ -5,10 +5,10 @@ import os
 os.environ['KMP_DUPLICATE_LIB_OK'] = 'True'
 
 # Get the base directory (Collision-Warning-System root)
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 # Data directories
-DATA_DIR = os.path.join(BASE_DIR, "data", "kitti_raw", "training")
+DATA_DIR = os.path.join(BASE_DIR, "data", "kitti", "training")
 KITTI_OBJ_DIR = os.path.join(BASE_DIR, "data", "kitti_object", "training")
 
 IMAGE_DIR = os.path.join(DATA_DIR, "image_2")
@@ -19,7 +19,7 @@ CALIB_DIR = os.path.join(DATA_DIR, "calib")
 CHECKPOINT_DIR = os.path.join(BASE_DIR, "checkpoints", "centernet")
 
 # Model hyperparameters
-NUM_CLASSES = 6  # Car, Van, Truck, Pedestrian, Cyclist
+NUM_CLASSES = 6  # Car, Van, Truck, Pedestrian, Cyclist, Other
 
 # Training parameters
 BATCH_SIZE = 4
@@ -57,8 +57,3 @@ IMAGENET_STD = [0.229, 0.224, 0.225]
 FOCAL_LOSS_WEIGHT = 1.0
 WH_LOSS_WEIGHT = 0.1
 REG_LOSS_WEIGHT = 1.0
-
-print(f"[CONFIG] Data directory: {DATA_DIR}")
-print(f"[CONFIG] Checkpoint directory: {CHECKPOINT_DIR}")
-print(f"[CONFIG] Number of classes: {NUM_CLASSES}")
-print(f"[CONFIG] Classes: {CLASS_NAMES}")

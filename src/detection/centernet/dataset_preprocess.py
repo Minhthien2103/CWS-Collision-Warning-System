@@ -158,8 +158,8 @@ class KittiCenterNetDataset(Dataset):
         scale_y = self.input_size[0] / orig_h
 
         # 2. Initialize ground truth tensors
-        # 5 classes: Car, Van, Truck, Pedestrian, Cyclist
-        hm = np.zeros((5, self.output_size[0], self.output_size[1]), dtype=np.float32)
+        # 6 classes: Car, Van, Truck, Pedestrian, Cyclist, Other
+        hm = np.zeros((6, self.output_size[0], self.output_size[1]), dtype=np.float32)
         wh = np.zeros((2, self.output_size[0], self.output_size[1]), dtype=np.float32)
         reg = np.zeros((2, self.output_size[0], self.output_size[1]), dtype=np.float32)
         reg_mask = np.zeros((1, self.output_size[0], self.output_size[1]), dtype=np.float32)
@@ -182,8 +182,10 @@ class KittiCenterNetDataset(Dataset):
                         class_id = 3
                     elif obj_class == 'Cyclist':
                         class_id = 4
+                    elif obj_class in ['Misc', 'DontCare', 'Tram', 'Person_sitting']:
+                        class_id = 5
                     else:
-                        continue  # Skip other classes
+                        continue  # Skip invalid classes
                     
                     # Get bounding box coordinates and scale to 512x512
                     try:
@@ -245,7 +247,7 @@ if __name__ == '__main__':
     sample = dataset[0]
     print("\nSample shapes:")
     print(f"  Image: {sample['image'].shape}")
-    print(f"  Heatmap: {sample['hm'].shape} (5 classes)")
+    print(f"  Heatmap: {sample['hm'].shape} (6 classes)")
     print(f"  Width/Height: {sample['wh'].shape}")
     print(f"  Offset: {sample['reg'].shape}")
     print(f"  Mask: {sample['reg_mask'].shape}")
