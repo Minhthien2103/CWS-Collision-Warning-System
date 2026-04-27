@@ -11,7 +11,8 @@ from PIL import Image
 
 from src.utils.sort import Sort
 from src.utils.depth_estimator import DepthEstimator
-from src.utils.kinematics import TTCCalculator
+from src.utils.kinematics_2 import TTCCalculator
+from src.utils.ego_motion import EgoMotionEstimator
 
 from src.detection.centernet.detector import CenterNetDetector
 from src.config import BASE_PATH, NUM_CLASSES, SCORE_THRESH
@@ -216,18 +217,22 @@ def run_demo_video(video_path):
         fx_ratio=FX_RATIO,
     )
 
-    ttc_calculator = TTCCalculator(
-        fps=effective_fps,
-        alpha=0.55,
-        history=6,
-        min_v_rel=0.4,
-    )
-    print(f"TTCCalculator: fps={effective_fps:.1f}, history=6 frames, min_v_rel=0.4 m/s")
+    # kinematics_2 uses an assumed constant ego speed to calculate Time Headway
+    # Defaulting to 60 km/h. You can change this to match the approximate speed of the video.
+    ttc_calculator = TTCCalculator(assumed_ego_speed_kmh=60.0)
+    print(f"TTCCalculator: Assumed Ego Speed = 60.0 km/h (Always outputting TTC)")
+
+    # Ego Motion Estimator (Optical Flow on road surface)
+    # Using effective_fps means optical flow tracks over a longer time step.
+    # This is crucial because frame-by-frame pixel movement is too tiny (1-2px)
+    # and dominated by noise. Tracking across 5 frames creates a robust 15-20px movement.
+    ego_motion_estimator = EgoMotionEstimator(depth_estimator, fps=effective_fps)
+    print(f"EgoMotionEstimator: Tracking road surface at {effective_fps:.1f} FPS")
 
     # IMPORTANT: Adjust SORT tracker to handle frame skipping
-    # max_age must be >= frame_skip so objects survive during skipped frames
-    tracker = Sort(max_age=frame_skip, min_hits=1, iou_threshold=0.35)
-    print(f"SORT tracker: max_age={frame_skip} (allows {frame_skip} frames without new detection)")
+    # max_age must be enough to survive missed detections across skipped frames
+    tracker = Sort(max_age=frame_skip * 3, min_hits=1, iou_threshold=0.35)
+    print(f"SORT tracker: max_age={frame_skip * 3} (allows 3 processed frames without new detection)")
     
     # Color map for TTC alert levels (OpenCV BGR format)
     color_map = {
@@ -266,12 +271,15 @@ def run_demo_video(video_path):
         "scale": [],
         "track": [],
         "distance": [],
+        "ego_speed": [],
         "ttc": [],
         "draw": [],
         "display": []
     }
     
     print("Starting video processing (30 FPS target)...")
+    current_ego_speed_ms = 13.89  # Default ~50 km/h
+    
     while True:
         ret, frame = cap.read()
         if not ret:
@@ -312,14 +320,27 @@ def run_demo_video(video_path):
                               * np.array([sx, sy])).astype(np.int32)
             draw_safe_zone(display_frame, scaled_contour)
             fps_text = f"FPS: {actual_fps:.1f}"
-            cv2.putText(display_frame, fps_text, (disp_w - 150, 40),
+            cv2.putText(display_frame, fps_text, (disp_w - 200, 40),
                         cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 255, 0), 2)
+                        
+            # speed_kmh = current_ego_speed_ms * 3.6
+            # cv2.putText(display_frame, f"Ego Speed: {speed_kmh:.0f} km/h", (disp_w - 350, 80),
+            #             cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 255, 255), 2)
+
             cv2.imshow("CWS - Distance & TTC Detection", display_frame)
             if cv2.waitKey(1) & 0xFF == ord('q'):
                 break
             continue
         
         processed_count += 1
+        
+        # Calculate real-time ego speed using optical flow on the road surface
+        # Now tracking across 5 skipped frames, yielding a larger, more stable pixel movement
+        t_ego = time.time()
+        current_ego_speed_ms = ego_motion_estimator.update(frame)
+        times["ego_speed"].append((time.time() - t_ego) * 1000)
+        
+        ttc_calculator.set_ego_speed(current_ego_speed_ms)
         
         # Convert frame to PIL for detector
         img_pil = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
@@ -431,8 +452,12 @@ def run_demo_video(video_path):
         
         # Draw FPS counter on top-right
         fps_text = f"FPS: {actual_fps:.1f}"
-        cv2.putText(display_frame, fps_text, (disp_w - 150, 40), 
+        cv2.putText(display_frame, fps_text, (disp_w - 200, 40), 
                    cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 255, 0), 2)
+                   
+        # speed_kmh = current_ego_speed_ms * 3.6
+        # cv2.putText(display_frame, f"Ego Speed: {speed_kmh:.0f} km/h", (disp_w - 350, 80),
+        #             cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 255, 255), 2)
         
         cv2.imshow("CWS - Distance & TTC Detection", display_frame)
         times["display"].append((time.time() - t_disp) * 1000)
@@ -440,16 +465,16 @@ def run_demo_video(video_path):
         total_frame_time = (time.time() - t_loop_start) * 1000
         
         if processed_count % 10 == 0:
-            # print(f"Processed {processed_count}/{frame_count // frame_skip} frames")
-            # print(f"  Frame time: {total_frame_time:.1f}ms total")
-            # print(f"    - Detection: {np.mean(times['detect'][-10:]):.1f}ms (BOTTLENECK)")
-            # print(f"    - Tracking:  {np.mean(times['track'][-10:]):.1f}ms")
-            # print(f"    - Distance:  {np.mean(times['distance'][-10:]):.1f}ms")
-            # print(f"    - TTC:       {np.mean(times['ttc'][-10:]):.1f}ms")
-            # print(f"    - Draw:      {np.mean(times['draw'][-10:]):.1f}ms")
-            # print(f"    - Display:   {np.mean(times['display'][-10:]):.1f}ms")
-            # print()
-            1
+            print(f"Processed {processed_count}/{frame_count // frame_skip} frames")
+            print(f"  Frame time: {total_frame_time:.1f}ms total")
+            print(f"    - Detection: {np.mean(times['detect'][-10:]):.1f}ms (BOTTLENECK)")
+            print(f"    - Tracking:  {np.mean(times['track'][-10:]):.1f}ms")
+            print(f"    - Ego Speed: {np.mean(times['ego_speed'][-10:]):.1f}ms")
+            print(f"    - Distance:  {np.mean(times['distance'][-10:]):.1f}ms")
+            print(f"    - TTC:       {np.mean(times['ttc'][-10:]):.1f}ms")
+            print(f"    - Draw:      {np.mean(times['draw'][-10:]):.1f}ms")
+            print(f"    - Display:   {np.mean(times['display'][-10:]):.1f}ms")
+            print()
         
         if cv2.waitKey(1) & 0xFF == ord('q'):
             break
