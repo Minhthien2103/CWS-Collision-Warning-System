@@ -16,9 +16,9 @@ Dự án này thực hiện Benchmarking (So sánh và Đánh giá) 5 kiến tr�
 
 Dự án được chia thành 4 phân hệ chính (Modules):
 * `src/detection/`: Chứa mã nguồn huấn luyện và suy luận của 5 mô hình AI.
-* `src/distance_estimation/`: Lõi Toán học (IPM, Lateral Filter, EMA Filter, Kinematics).
-* `src/evaluation/`: Hệ thống đánh giá Metrics (mAP, IoU, Distance MAE, Latency).
-* `src/demo_utils/`: Công cụ giao diện UI và bộ kết nối NVIDIA Simulator.
+* `src/utils/`: Lõi Toán học (IPM, EMA Filter, Kinematics, Optical Flow).
+* `src/evaluation/`: Hệ thống đánh giá Metrics (mAP, IoU, Distance MAE).
+* `src/demo/`: Các demo để chạy thử hệ thống (Demo video, Demo môi trường NVIDIA Simulator).
 
 ---
 
@@ -39,7 +39,14 @@ pip install -r requirements.txt
 
 **3. Chuẩn bị Dữ liệu & Trọng số (QUAN TRỌNG):**
 * **Dữ liệu KITTI:** Tải bộ dữ liệu KITTI 3D Object Detection và giải nén vào thư mục `data/kitti/`. 
-* **Trọng số (Weights):** Do giới hạn dung lượng của GitHub, các file trọng số `.pth` / `.pt` / `.pkl` đã được chặn bởi `.gitignore`. Vui lòng tải các file Checkpoint từ [Google Drive Của Nhóm](#) và đặt vào thư mục `checkpoints/`.
+* **Trọng số (Weights):** Do giới hạn dung lượng của GitHub, các file trọng số `.pth` / `.pt` / `.pkl` đã được chặn bởi `.gitignore`. Vui lòng tải các file Checkpoint từ [[Link Drive Checkpoints](https://drive.google.com/drive/folders/14u2SjceVLnOPQzuYY2k1_6poR58-ZIrD?usp=drive_link)] và đặt vào thư mục `checkpoints/`.
+
+> 💡 **CHẠY THỬ NHANH (QUICK START):**
+> Nếu bạn chỉ muốn chạy thử Demo ngay lập tức mà không cần tốn thời gian tải bộ dữ liệu KITTI khổng lồ hay tự huấn luyện lại mô hình, hãy làm theo 2 bước sau:
+> 1. Tải toàn bộ file **Trọng số (Checkpoints)** tốt nhất của nhóm tại đây: [[Link Drive Checkpoints](https://drive.google.com/drive/folders/14u2SjceVLnOPQzuYY2k1_6poR58-ZIrD?usp=drive_link)] -> Giải nén vào thư mục `checkpoints/`.
+> 2. Tải các **Video Demo mẫu** tại đây: [[Link Drive Video](https://drive.google.com/drive/folders/1CGqjy2Ghpw4ulalYIWmvCgy6Opx5AZT9?usp=drive_link)] -> Đặt vào thư mục `src/demo/demo_video/vid/`.
+> 
+> Sau đó, bạn có thể bỏ qua bước Train và nhảy thẳng xuống phần **Hướng dẫn Sử dụng** bên dưới để trải nghiệm thuật toán!
 
 ---
 
