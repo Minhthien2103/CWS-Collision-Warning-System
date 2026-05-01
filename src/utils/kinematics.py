@@ -15,13 +15,13 @@ class TTCCalculator:
     * Lateral velocity gate filters out crossing traffic.
     """
 
-    def __init__(self, fps=6.0, alpha=0.55, history=6, min_v_rel=0.4,
+    def __init__(self, fps=6.0, alpha=0.55, history=12, min_v_rel=0.01,
                  lateral_px_per_s=120.0):
         """
         fps            : effective processed frames per second (video_fps / frame_skip)
         alpha          : EMA factor for depth smoothing inside this class
         history        : number of depth samples to keep for regression
-        min_v_rel      : minimum closing speed (m/s) to compute TTC (avoids Inf spam)
+        min_v_rel      : minimum closing speed (m/s) to compute TTC
         lateral_px_per_s: max lateral pixel speed before tagging as cross-traffic
         """
         self.fps            = fps
@@ -32,21 +32,12 @@ class TTCCalculator:
 
         self._depth_hist = {}   # obj_id → list[float]
         self._x_hist     = {}   # obj_id → list[float]
+        self._v_rel_ema  = {}   # obj_id → float (smoothed velocity)
 
     # ------------------------------------------------------------------
     def update_and_calculate(self, obj_id, current_depth, bbox,
                              skip_lateral=False):
-        """Update history and return (ttc_seconds, alert_level).
-
-        skip_lateral : set True when the caller has already verified the object
-                       is in the ego lane (e.g. via box_in_zone).  This skips
-                       the lateral velocity gate which can produce false '--'
-                       results for cars that have slight lateral drift.
-        """
-        """Update history and return (ttc_seconds, alert_level).
-
-        alert_level is one of: "Danger", "Warning", "Safe", "Unknown"
-        """
+        """Update history and return (ttc_seconds, alert_level)."""
         if current_depth < 0:
             return float('inf'), "Unknown"
 
@@ -55,6 +46,7 @@ class TTCCalculator:
         if obj_id not in self._depth_hist:
             self._depth_hist[obj_id] = []
             self._x_hist[obj_id]     = []
+            self._v_rel_ema[obj_id]  = None
 
         # EMA smoothing of depth before storing
         hist = self._depth_hist[obj_id]
@@ -71,42 +63,50 @@ class TTCCalculator:
             hist.pop(0)
             self._x_hist[obj_id].pop(0)
 
-        if len(hist) < 2:
+        # Need at least 4 frames for a somewhat stable initial regression
+        if len(hist) < 4:
             return float('inf'), "Unknown"
 
         dt   = 1.0 / self.fps
         n    = len(hist)
         t    = np.array([i * dt for i in range(n)])
         z    = np.array(hist)
-        x    = np.array(self._x_hist[obj_id])
 
-        # Exponential weights: most-recent frame gets weight e^4 ≈ 55×
-        w = np.exp(np.linspace(0, 4, n))
+        # Calculate relative velocity (v_rel = -slope_z)
+        # Use equal weights to properly average out the monocular depth jitter
+        # over the entire 2-second history window.
+        slope_z, _ = np.polyfit(t, z, 1)
+        raw_v_rel = -slope_z                          
 
-        slope_z, _ = np.polyfit(t, z, 1, w=w)
-        v_rel = -slope_z                          # positive = approaching
+        # Velocity EMA Smoothing (Crucial for monocular depth noise)
+        if self._v_rel_ema[obj_id] is None:
+            self._v_rel_ema[obj_id] = raw_v_rel
+        else:
+            # 40% new velocity, 60% old velocity (balanced smoothing)
+            self._v_rel_ema[obj_id] = 0.40 * raw_v_rel + 0.60 * self._v_rel_ema[obj_id]
+            
+        v_rel = self._v_rel_ema[obj_id]
 
-        # Lateral velocity gate (pixels/s)
-        slope_x, _ = np.polyfit(t, x, 1, w=w)
-        if abs(slope_x) > self.lateral_thresh:
-            return float('inf'), "Unknown"        # crossing traffic
-
-        if v_rel < self.min_v_rel:
+        # Always calculate TTC if the object is approaching at all
+        if v_rel > self.min_v_rel:
+            ttc = smoothed / v_rel
+            
+            # Clamp TTC to prevent wild jumps
+            ttc = max(0.0, min(99.9, ttc))
+            
+            if ttc < 2.5:
+                level = "Danger"
+            elif ttc < 5.0:
+                level = "Warning"
+            else:
+                level = "Safe"
+            return ttc, level
+        else:
             # Object stationary or moving away — no collision risk
             return float('inf'), "Safe"
-
-        ttc = smoothed / v_rel
-
-        if ttc < 2.0:
-            level = "Danger"
-        elif ttc < 4.0:
-            level = "Warning"
-        else:
-            level = "Safe"
-
-        return ttc, level
 
     # ------------------------------------------------------------------
     def remove_object(self, obj_id):
         self._depth_hist.pop(obj_id, None)
         self._x_hist.pop(obj_id, None)
+        self._v_rel_ema.pop(obj_id, None)

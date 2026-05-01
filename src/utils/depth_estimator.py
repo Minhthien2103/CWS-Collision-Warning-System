@@ -49,11 +49,11 @@ class DepthEstimator:
         self.frame_height = frame_height
         self.frame_width  = frame_width
 
-        print(f"[DepthEstimator] {frame_width}x{frame_height} → "
-              f"fy={self.fy:.0f}  cy={self.cy:.0f}  fx={self.fx:.0f}  "
-              f"cam_h={self.camera_height}m")
-        print(f"  IPM range: {self._ipm_at(0.95):.1f}m (v_bot=95%fh) … "
-              f"{self._ipm_at(0.50):.1f}m (v_bot=50%fh)")
+        # print(f"[DepthEstimator] {frame_width}x{frame_height} → "
+        #       f"fy={self.fy:.0f}  cy={self.cy:.0f}  fx={self.fx:.0f}  "
+        #       f"cam_h={self.camera_height}m")
+        # print(f"  IPM range: {self._ipm_at(0.95):.1f}m (v_bot=95%fh) … "
+        #       f"{self._ipm_at(0.50):.1f}m (v_bot=50%fh)")
 
     def _ipm_at(self, vb_frac):
         """Helper: IPM depth when v_bottom = vb_frac * frame_height."""
@@ -77,7 +77,7 @@ class DepthEstimator:
         ph = float(bbox[3] - bbox[1])
         if ph <= 0:
             return None
-        return (self.fx * self.obj_heights.get(float(class_id), 1.5)) / ph
+        return (self.fy * self.obj_heights.get(float(class_id), 1.5)) / ph
 
     # ------------------------------------------------------------------
     def estimate_depth(self, bbox, class_id, obj_id=None):

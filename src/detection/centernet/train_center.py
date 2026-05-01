@@ -60,7 +60,7 @@ from src.evaluation.plotter import plot_all
 from config import (
     DATA_DIR, CHECKPOINT_DIR, NUM_CLASSES, NUM_EPOCHS, NUM_WORKERS,
     VAL_INTERVAL, EARLY_STOPPING_PATIENCE, ES_METRIC,
-    CLASS_NAMES
+    CLASS_NAMES, CALIB_DIR
 )
 
 
