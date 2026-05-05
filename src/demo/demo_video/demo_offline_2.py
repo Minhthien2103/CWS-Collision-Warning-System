@@ -160,7 +160,7 @@ def scale_detections(detections, frame_shape, detector_input_size=512):
     return detections
 
 
-def run_demo_video(video_path):
+def run_demo_video(video_path, frame_skip = 5):
     """Run simplified video processing: detect cars, calculate distance and TTC - 30 FPS."""
     
     # Initialize detector
@@ -170,11 +170,10 @@ def run_demo_video(video_path):
         print(f"Error loading detector: {e}")
         return
     
+    detector.confidence_threshold = 0.3
+
     print(f"Using device: {detector.device}")
     print(f"Detector confidence threshold: {detector.confidence_threshold}")
-    # Temporarily lower threshold to check if that's the issue
-    print(f"⚠️  Lowering confidence threshold from {detector.confidence_threshold} to 0.3 for testing")
-    detector.confidence_threshold = 0.3
     
     # Open video
     cap = cv2.VideoCapture(video_path)
@@ -191,9 +190,6 @@ def run_demo_video(video_path):
 
     disp_w, disp_h = get_display_size()
     print(f"Display size: {disp_w}x{disp_h}")
-
-    # Hardcode frame skip - detection takes 112ms, so frame_skip=5 gives ~24 FPS display
-    frame_skip = 5  # Process every 5th frame only
 
     # Effective FPS seen by the TTC calculator = video FPS / frame_skip
     # e.g. 30 FPS video with frame_skip=5 → 6 FPS effective
@@ -218,14 +214,12 @@ def run_demo_video(video_path):
     )
 
     # kinematics_2 uses an assumed constant ego speed to calculate Time Headway
-    # Defaulting to 60 km/h. You can change this to match the approximate speed of the video.
-    ttc_calculator = TTCCalculator(assumed_ego_speed_kmh=60.0)
-    print(f"TTCCalculator: Assumed Ego Speed = 60.0 km/h (Always outputting TTC)")
+    # Also tracks lateral velocity per object to detect cross-traffic
+    ttc_calculator = TTCCalculator(assumed_ego_speed_kmh=40.0, fps=effective_fps)
+    print(f"TTCCalculator: Assumed Ego Speed = 40.0 km/h, lateral detection at {effective_fps:.1f} FPS")
 
     # Ego Motion Estimator (Optical Flow on road surface)
     # Using effective_fps means optical flow tracks over a longer time step.
-    # This is crucial because frame-by-frame pixel movement is too tiny (1-2px)
-    # and dominated by noise. Tracking across 5 frames creates a robust 15-20px movement.
     ego_motion_estimator = EgoMotionEstimator(depth_estimator, fps=effective_fps)
     print(f"EgoMotionEstimator: Tracking road surface at {effective_fps:.1f} FPS")
 
@@ -236,10 +230,11 @@ def run_demo_video(video_path):
     
     # Color map for TTC alert levels (OpenCV BGR format)
     color_map = {
-        "Danger":  (0,   0,   255),   # Red
-        "Warning": (0,   165, 255),   # Orange
-        "Safe":    (0,   255, 0),     # Green
-        "Unknown": (0,   200, 200),   # Cyan  (not yet enough history for TTC)
+        "Danger":        (0,   0,   255),   # Red
+        "Warning":       (0,   165, 255),   # Orange
+        "Safe":          (0,   255, 0),     # Green
+        "Unknown":       (0,   200, 200),   # Cyan
+        "Cross-Traffic": (255, 200, 0),     # Light blue (crossing car)
     }
     
     frame_idx = 0
@@ -278,7 +273,7 @@ def run_demo_video(video_path):
     }
     
     print("Starting video processing (30 FPS target)...")
-    current_ego_speed_ms = 13.89  # Default ~50 km/h
+    current_ego_speed_ms = 0.0
     
     while True:
         ret, frame = cap.read()
@@ -334,10 +329,15 @@ def run_demo_video(video_path):
         
         processed_count += 1
         
+        # Collect bounding boxes from last frame's detections for masking
+        last_bboxes = [entry['box'] for entry in last_overlay.values()]
+        cross_ids = ttc_calculator.get_cross_traffic_ids()
+        
         # Calculate real-time ego speed using optical flow on the road surface
-        # Now tracking across 5 skipped frames, yielding a larger, more stable pixel movement
+        # Pass bboxes so vehicle regions are masked out from optical flow
+        # Pass cross_traffic_ids so the estimator knows when we're at a red light
         t_ego = time.time()
-        current_ego_speed_ms = ego_motion_estimator.update(frame)
+        current_ego_speed_ms = ego_motion_estimator.update(frame, bboxes=last_bboxes, cross_traffic_ids=cross_ids)
         times["ego_speed"].append((time.time() - t_ego) * 1000)
         
         ttc_calculator.set_ego_speed(current_ego_speed_ms)
@@ -467,9 +467,9 @@ def run_demo_video(video_path):
         if processed_count % 10 == 0:
             print(f"Processed {processed_count}/{frame_count // frame_skip} frames")
             print(f"  Frame time: {total_frame_time:.1f}ms total")
-            print(f"    - Detection: {np.mean(times['detect'][-10:]):.1f}ms (BOTTLENECK)")
+            print(f"    - Detection: {np.mean(times['detect'][-10:]):.1f}ms")
             print(f"    - Tracking:  {np.mean(times['track'][-10:]):.1f}ms")
-            print(f"    - Ego Speed: {np.mean(times['ego_speed'][-10:]):.1f}ms")
+            print(f"    - Ego Speed: {np.mean(times['ego_speed'][-10:]):.1f}ms (BOTTLENECK)")
             print(f"    - Distance:  {np.mean(times['distance'][-10:]):.1f}ms")
             print(f"    - TTC:       {np.mean(times['ttc'][-10:]):.1f}ms")
             print(f"    - Draw:      {np.mean(times['draw'][-10:]):.1f}ms")
@@ -496,9 +496,9 @@ def run_demo_video(video_path):
 
 
 if __name__ == '__main__':
-    video_path = os.path.join(BASE_PATH, 'demo', 'demo_video', 'vid', 'vid_2.mp4')
+    video_path = os.path.join(BASE_PATH, 'demo', 'demo_video', 'vid', 'vid_3.mp4')
     
     if not os.path.exists(video_path):
         print(f"Error: Video file '{video_path}' not found.")
     else:
-        run_demo_video(video_path)
+        run_demo_video(video_path, frame_skip = 5)
