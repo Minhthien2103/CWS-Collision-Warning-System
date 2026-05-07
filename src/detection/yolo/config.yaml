@@ -1,6 +1,22 @@
-use_dont_care_label: True
+# YOLO training/evaluation config
+
+# Recommended: do NOT train DontCare as an object class.
+# DontCare regions are skipped during YOLO label generation.
+use_dont_care_label: false
+
+# 80/20 split from KITTI training set
 val_size: 0.2
+seed: 42
+
+# Training
 n_epochs: 100
 patience: 10
+model_weights: yolov8n.pt
+device: "0"
+
+# Evaluation thresholds, aligned with CenterNet evaluation
+conf_thresh: 0.3
+iou_thresh: 0.5
+
+# Output
 experiment_path: experiments/detection
-device: cuda

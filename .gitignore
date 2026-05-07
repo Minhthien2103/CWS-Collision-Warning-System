@@ -225,3 +225,6 @@ data/kitti/
 
 # Video
 src/demo/demo_video/vid/
+
+# Res
+res/
