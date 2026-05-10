@@ -87,11 +87,62 @@ def run_yolo_evaluation():
     return metrics
 
 
+def run_centernet_evaluation():
+    from src.detection.centernet.evaluate_model import (
+        evaluate_centernet_model,
+        measure_latency,
+        DEFAULT_CENTERNET_BEST_PATH,
+        DEFAULT_VAL_IMAGES_DIR,
+        DEFAULT_LABEL_DIR,
+        DEFAULT_CALIB_DIR,
+    )
+    from src.detection.yolo.utils import read_user_config
+
+    user_config = read_user_config()
+
+    if not DEFAULT_VAL_IMAGES_DIR.exists():
+        raise FileNotFoundError(
+            f"Validation images not found: {DEFAULT_VAL_IMAGES_DIR}. "
+            f"Make sure KITTI data is placed under data/kitti/training/image_2/"
+        )
+
+    if not DEFAULT_CENTERNET_BEST_PATH.exists():
+        raise FileNotFoundError(
+            f"CenterNet checkpoint not found: {DEFAULT_CENTERNET_BEST_PATH}. "
+            f"Train the model first or copy centernet_best_weights.pth to "
+            f"checkpoints/centernet/"
+        )
+
+    metrics = evaluate_centernet_model(
+        model_path=DEFAULT_CENTERNET_BEST_PATH,
+        val_images_dir=DEFAULT_VAL_IMAGES_DIR,
+        label_dir=DEFAULT_LABEL_DIR,
+        calib_dir=DEFAULT_CALIB_DIR,
+        conf_thresh=user_config.conf_thresh,
+        iou_thresh=user_config.iou_thresh,
+        device=user_config.device,
+    )
+
+    latency = measure_latency(
+        model_path=DEFAULT_CENTERNET_BEST_PATH,
+        val_images_dir=DEFAULT_VAL_IMAGES_DIR,
+        conf_thresh=user_config.conf_thresh,
+    )
+
+    metrics.update(latency)
+    print_metrics("centernet", metrics)
+
+    return metrics
+
+
 def run_universal_evaluation(model_name):
     model_name = model_name.lower()
 
     if model_name == "yolo":
         return run_yolo_evaluation()
+
+    if model_name == "centernet":
+        return run_centernet_evaluation()
 
     raise NotImplementedError(
         f"Evaluation for {model_name} is not implemented yet. "
@@ -228,4 +279,8 @@ def main():
 
 
 if __name__ == "__main__":
+    # C:/Users/LENOVO/anaconda3/Scripts/activate
+    # python app.py --mode evaluate --model 'model_name'
+    # python app.py --mode demo --model 'model_name' --input 'video_path' --output 'output_path'
+    # python app.py --mode simulation --model 'model_name' --env nvidia (Chưa chạy được)
     main()
