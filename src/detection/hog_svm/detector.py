@@ -19,7 +19,7 @@ DETECT_CFG = {
     'window_h'  : 64,
     'step_size' : 16,
     'scales'    : [1.0, 0.75, 0.5],
-    'conf_thr'  : 0.82,
+    'conf_thr'  : 0.50,
     'nms_thr'   : 0.20,
 }
 
