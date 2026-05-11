@@ -141,8 +141,17 @@ def run_universal_evaluation(model_name):
     if model_name == "yolo":
         return run_yolo_evaluation()
 
-    if model_name == "centernet":
+    elif model_name == "centernet":
         return run_centernet_evaluation()
+    
+    elif model_name == 'svd':
+        1
+    
+    elif model_name == 'frcnn':
+        1
+    
+    elif model_name == 'hog':
+        1
 
     raise NotImplementedError(
         f"Evaluation for {model_name} is not implemented yet. "
@@ -279,7 +288,6 @@ def main():
 
 
 if __name__ == "__main__":
-    # C:/Users/LENOVO/anaconda3/Scripts/activate
     # python app.py --mode evaluate --model 'model_name'
     # python app.py --mode demo --model 'model_name' --input 'video_path' --output 'output_path'
     # python app.py --mode simulation --model 'model_name' --env nvidia (Chưa chạy được)
