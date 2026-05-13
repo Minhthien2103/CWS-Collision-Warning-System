@@ -16,7 +16,7 @@ class UserKittiYoloConfig:
     model_weights: str = "yolov8n.pt"
     device: str = "cuda"
 
-    conf_thresh: float = 0.3
+    conf_thresh: float = 0.5
     iou_thresh: float = 0.5
 
     experiment_path: Path = PROJECT_ROOT / "experiments" / "detection"

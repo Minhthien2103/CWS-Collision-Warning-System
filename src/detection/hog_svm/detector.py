@@ -19,7 +19,7 @@ DETECT_CFG = {
     'window_h'  : 64,
     'step_size' : 16,
     'scales'    : [1.0, 0.75, 0.5],
-    'conf_thr'  : 0.82,
+    'conf_thr'  : 0.30,
     'nms_thr'   : 0.20,
 }
 
@@ -42,7 +42,7 @@ class HogSvmDetector:
         """Khởi tạo Động cơ Suy luận và nạp trọng số mô hình."""
         if model_path is None:
             # Đường dẫn mặc định trỏ đến thư mục data ở gốc dự án
-            model_path = os.path.join('data', 'kitti', 'svm_car_detector.pkl')
+            model_path = os.path.join('checkpoints', 'hog_svm', 'bestv1.pkl')
             
         if not os.path.exists(model_path):
             raise FileNotFoundError(f"[Lỗi] Không tìm thấy tệp trọng số tại: {model_path}")

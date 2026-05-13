@@ -33,7 +33,7 @@ SAFE_ZONE_LANE_WIDTH = 3.0
 SAFE_ZONE_Z_NEAR = 1.0
 SAFE_ZONE_Z_FAR = 12.0
 
-FRAME_SKIP = 5
+FRAME_SKIP = 1
 
 SHOW_TTC_MODE_TEXT = False
 TTC_MODE_TEXT = "TTC Mode: Ego-Motion (Optical Flow)"
@@ -442,6 +442,11 @@ def run_video(model_name, input_path, output_path=None, model_path=None, imgsz=N
         print(f"Saved output: {output_path}")
 
 if __name__ == "__main__":
-    test_vid = os.path.join(BASE_PATH, "data", "test_videos", "test_1.mp4")
+    test_vid = os.path.join(BASE_PATH, "demo", "test_videos", "vid_2.mp4")
+
+    # Model: "yolo", "centernet", "frcnn", "ssd", "hog_svm":
     if os.path.exists(test_vid):
         run_video("centernet", test_vid)
+    
+    else:
+        print(f'path {test_vid} is not exist')
