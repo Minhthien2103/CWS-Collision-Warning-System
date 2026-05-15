@@ -256,7 +256,9 @@ if page == "🎬 Demo":
                     )
                     from src.utils.sort import Sort
                     from src.utils.depth_estimator import DepthEstimator
-                    from src.utils.kinematics_2 import TTCCalculator
+                    from src.utils.kinematics import TTCCalculator
+                    #from src.utils.kinematics_2 import TTCCalculator
+
                     from src.utils.ego_motion import EgoMotionEstimator
 
                     detector = get_detector(model_name=demo_model,
@@ -281,7 +283,9 @@ if page == "🎬 Demo":
                                                alpha=0.50, max_depth_jump=6.0)
                     depth_est.set_frame_size(fh, fw, horizon_ratio=HORIZON_RATIO,
                                              fy_ratio=FY_RATIO, fx_ratio=FX_RATIO)
-                    ttc_calc   = TTCCalculator(assumed_ego_speed_kmh=40.0, fps=eff_fps)
+
+                    ttc_calc = TTCCalculator(fps=eff_fps, alpha=0.3)
+                    #ttc_calc   = TTCCalculator(assumed_ego_speed_kmh=40.0, fps=eff_fps)
                     ego_motion = EgoMotionEstimator(depth_est, fps=eff_fps)
                     tracker    = Sort(max_age=frame_skip * 3, min_hits=1,
                                       iou_threshold=0.35)
@@ -330,7 +334,8 @@ if page == "🎬 Demo":
                                        else set())
                         ego_speed   = ego_motion.update(frame, bboxes=last_bboxes,
                                                         cross_traffic_ids=cross_ids)
-                        ttc_calc.set_ego_speed(ego_speed)
+                        #ttc_calc.set_ego_speed(ego_speed)
+                        #
 
                         img_pil = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
                         raw_det = detector.detect(img_pil)

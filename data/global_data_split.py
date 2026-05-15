@@ -16,7 +16,7 @@ def main():
 
     # 1. Xác định đường dẫn gốc
     # Tự động lấy thư mục chứa file này làm gốc (Project Root)
-    PROJECT_ROOT = Path(__file__).resolve().parent
+    PROJECT_ROOT = Path(__file__).resolve().parent.parent
     
     data_dir = PROJECT_ROOT / "data" / "kitti" / "training" / "image_2"
     output_dir = PROJECT_ROOT / "data" / "kitti" / "global_splits"

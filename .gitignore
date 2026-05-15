@@ -221,11 +221,10 @@ __marimo__/
 checkpoints/
 
 # Data
-data/
-data/test_videos/
+data/kitti
 
 # Video
-src/demo/demo_video/vid/
+src/demo/test_videos/
 
 # Res
 res/
