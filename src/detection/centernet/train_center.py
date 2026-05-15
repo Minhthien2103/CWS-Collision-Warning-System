@@ -18,6 +18,8 @@ if _PROJECT_ROOT not in sys.path:
 import random
 import json
 import glob
+import matplotlib.pyplot as plt
+from collections import Counter
 from copy import deepcopy
 from datetime import datetime
 
@@ -40,6 +42,7 @@ from src.detection.centernet.config import (
     DATA_DIR, CHECKPOINT_DIR, NUM_CLASSES, NUM_EPOCHS, NUM_WORKERS,
     VAL_INTERVAL, EARLY_STOPPING_PATIENCE, ES_METRIC, CLASS_NAMES, CALIB_DIR
 )
+
 
 GRID_CONFIGS = [
     {
@@ -71,6 +74,7 @@ GRID_CONFIGS = [
     },
 ]
 
+
 class EarlyStopping:
     def __init__(self, patience=7, metric_name='val_loss', mode='min'):
         self.patience         = patience
@@ -98,20 +102,30 @@ class EarlyStopping:
         if self.best_weights is not None:
             model.load_state_dict(self.best_weights)
 
-def focal_loss(pred, gt):
+
+def focal_loss_weighted(pred, gt, class_weights=None):
     pred = torch.clamp(pred, min=1e-4, max=1 - 1e-4)
     pos_inds     = gt.eq(1).float()
     neg_inds     = gt.lt(1).float()
     neg_weights  = torch.pow(1 - gt, 4)
+    
     pos_loss     = torch.log(pred) * torch.pow(1 - pred, 2) * pos_inds
     neg_loss     = torch.log(1 - pred) * torch.pow(pred, 2) * neg_weights * neg_inds
+    
+    if class_weights is not None:
+        weight_map = class_weights.view(1, -1, 1, 1).to(pred.device)
+        pos_loss = pos_loss * weight_map
+        neg_loss = neg_loss * weight_map
+    
     num_pos      = pos_inds.float().sum()
     if num_pos == 0: return -neg_loss.sum()
     return -(pos_loss.sum() + neg_loss.sum()) / num_pos
 
+
 def reg_l1_loss(pred, target, mask):
     mask = mask.expand_as(pred)
     return F.l1_loss(pred * mask, target * mask, reduction='sum') / (mask.sum() + 1e-4)
+
 
 class KittiWithStem(KittiCenterNetDataset):
     def __getitem__(self, idx):
@@ -119,6 +133,7 @@ class KittiWithStem(KittiCenterNetDataset):
         img_path    = self.image_files[idx]
         sample['img_stem'] = os.path.splitext(os.path.basename(img_path))[0]
         return sample
+
 
 def train_one_config(cfg, train_dataset, val_dataset, label_dir, device,
                      num_epochs=None, val_interval=None,
@@ -132,8 +147,9 @@ def train_one_config(cfg, train_dataset, val_dataset, label_dir, device,
     val_loader = DataLoader(val_dataset, batch_size=cfg['batch_size'], shuffle=False, num_workers=NUM_WORKERS, pin_memory=True)
 
     model     = get_model(num_classes=NUM_CLASSES, device=device)
-    optimizer = optim.Adam(model.parameters(), lr=cfg['lr'])
-    scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.5, patience=5)
+    optimizer = optim.AdamW(model.parameters(), lr=cfg['lr'], weight_decay=1e-4)
+
+    scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=num_epochs)
 
     es_mode = 'min' if es_metric == 'val_loss' else 'max'
     es = EarlyStopping(patience=early_stopping_patience, metric_name=es_metric, mode=es_mode)
@@ -157,7 +173,9 @@ def train_one_config(cfg, train_dataset, val_dataset, label_dir, device,
             optimizer.zero_grad()
             out = model(imgs)
 
-            hm_l  = focal_loss(out['hm'], gt_hm)
+            kitti_class_weights = torch.tensor([0.35, 1.05, 1.45, 0.90, 1.25], dtype=torch.float32).to(device)
+
+            hm_l = focal_loss_weighted(out['hm'], gt_hm, class_weights=kitti_class_weights)
             wh_l  = cfg['wh_w']    * reg_l1_loss(out['wh'],  gt_wh,  gt_mask)
             reg_l = cfg['reg_w']   * reg_l1_loss(out['reg'], gt_reg, gt_mask)
             loss  = cfg['focal_w'] * hm_l + wh_l + reg_l
@@ -216,29 +234,10 @@ def run_grid_search(data_dir=None, num_epochs=None, seed=42, val_interval=None, 
     label_dir = os.path.join(data_dir, 'label_2')
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
-    # ── [ĐÃ FIX] ĐỌC DATA TỪ GLOBAL SPLITS THAY VÌ TỰ CHIA ──
-    splits_dir = os.path.join(_PROJECT_ROOT, "data", "kitti", "global_splits")
-    if not os.path.exists(os.path.join(splits_dir, "train_ids.txt")):
-        raise FileNotFoundError(f"[ERROR] Không tìm thấy file chia tập ở {splits_dir}. Vui lòng chạy file global_data_split.py trước!")
-
-    with open(os.path.join(splits_dir, "train_ids.txt"), "r") as f:
-        train_stems = [line.strip() for line in f.readlines() if line.strip()]
-    with open(os.path.join(splits_dir, "val_ids.txt"), "r") as f:
-        val_stems = [line.strip() for line in f.readlines() if line.strip()]
-
-    train_files = [os.path.join(data_dir, 'image_2', f"{stem}.png") for stem in train_stems]
-    val_files   = [os.path.join(data_dir, 'image_2', f"{stem}.png") for stem in val_stems]
-
-    train_files = [f for f in train_files if os.path.exists(f)]
-    val_files   = [f for f in val_files if os.path.exists(f)]
-
     base_train = KittiWithStem(root_dir=data_dir, split='train')
-    base_train.image_files = train_files   
+    base_val   = KittiWithStem(root_dir=data_dir, split='val')
 
-    base_val = KittiWithStem(root_dir=data_dir, split='train')
-    base_val.image_files = val_files       
-
-    print(f'[*] Split  : {len(train_files)} train | {len(val_files)} val')
+    print(f'[*] Split  : {len(base_train)} train | {len(base_val)} val')
 
     all_histories, all_models = [], []
     config_names = [c['name'] for c in GRID_CONFIGS]
@@ -279,6 +278,7 @@ def run_grid_search(data_dir=None, num_epochs=None, seed=42, val_interval=None, 
     plot_all(all_histories, config_names, metric_results, plot_dir)
 
     return all_histories, metric_results
+
 
 if __name__ == '__main__':
     run_grid_search(data_dir=DATA_DIR, num_epochs=NUM_EPOCHS, seed=42, val_interval=VAL_INTERVAL, early_stopping_patience=EARLY_STOPPING_PATIENCE, es_metric=ES_METRIC)
