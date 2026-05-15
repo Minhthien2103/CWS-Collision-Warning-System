@@ -25,9 +25,10 @@ from src.detection.yolo.detector import YOLODetector
 from src.utils.depth_estimator import DepthEstimator
 from src.utils.constants import Calibration
 
+# ── Import từ eval_metrics để dùng chung, tránh trùng lặp ──────────────────
 from src.evaluation.eval_metrics import (
-    compute_iou,           
-    compute_ap_for_class, 
+    compute_iou,           # thay thế calculate_iou()
+    compute_ap_for_class,  # thay thế compute_ap()
 )
 
 
@@ -36,6 +37,11 @@ KITTI_CAM_HEIGHT = 1.65
 FALLBACK_HORIZON_RATIO = 0.50
 FALLBACK_FY_RATIO = 0.85
 FALLBACK_FX_RATIO = 0.35
+
+
+# ---------------------------------------------------------------------------
+# KITTI-specific helpers (không có trong eval_metrics)
+# ---------------------------------------------------------------------------
 
 def load_kitti_ground_truth(label_path: Path):
     """
@@ -152,13 +158,18 @@ def yolo_result_to_prediction_dict(result) -> dict:
         "classes": demo_classes[valid],
     }
 
+
+# ---------------------------------------------------------------------------
+# Detection metrics — dùng compute_iou + compute_ap_for_class từ eval_metrics
+# ---------------------------------------------------------------------------
+
 def compute_detection_metrics(all_preds, all_gts, iou_thresh=0.5):
     """
     Tính mAP, mIoU, per-class AP cho toàn bộ validation set.
     """
-    pred_boxes_per_cls: dict = defaultdict(list)   
-    pred_scores_per_cls: dict = defaultdict(list)  
-    gt_boxes_per_cls: dict = defaultdict(list)     
+    pred_boxes_per_cls: dict = defaultdict(list)   # cls_id -> [np.ndarray[N,4], ...]
+    pred_scores_per_cls: dict = defaultdict(list)  # cls_id -> [np.ndarray[N], ...]
+    gt_boxes_per_cls: dict = defaultdict(list)     # cls_id -> [np.ndarray[M,4], ...]
 
     total_iou = 0.0
     matched_objects = 0
@@ -198,7 +209,7 @@ def compute_detection_metrics(all_preds, all_gts, iou_thresh=0.5):
                     continue
                 if int(g_classes[gt_idx]) != p_cls:
                     continue
-                iou = compute_iou(p_box, gt_box) 
+                iou = compute_iou(p_box, gt_box)  # ← dùng eval_metrics
                 if iou > best_iou:
                     best_iou = iou
                     best_gt_idx = gt_idx
@@ -234,6 +245,11 @@ def compute_detection_metrics(all_preds, all_gts, iou_thresh=0.5):
         "per_class_AP": per_class_AP,
     }
 
+
+# ---------------------------------------------------------------------------
+# Distance metrics
+# ---------------------------------------------------------------------------
+
 def compute_distance_metrics(all_preds, all_gt_depth_entries, all_estimators, iou_thresh=0.5):
     """Tính Distance MAE và RMSE dùng DepthEstimator per-image."""
     abs_errors = []
@@ -249,13 +265,9 @@ def compute_distance_metrics(all_preds, all_gt_depth_entries, all_estimators, io
 
         for gt_cls, gt_box, gt_depth in gt_entries:
             best_iou = 0.0
-            best_pred_idx = -1
-            
-            # Lặp qua tất cả prediction để tìm best match
-            for p_idx, (p_box, p_cls) in enumerate(zip(preds["boxes"], preds["classes"])):
-                if pred_matched[p_idx] or p_cls != gt_cls:
-                    continue
-                    
+            best_box = None
+
+            for p_box in cls_boxes:
                 iou = compute_iou(p_box, gt_box)
                 if iou > best_iou:
                     best_iou = iou
@@ -278,6 +290,11 @@ def compute_distance_metrics(all_preds, all_gt_depth_entries, all_estimators, io
         "matched_depth_objects": int(len(abs_errors)),
     }
 
+
+# ---------------------------------------------------------------------------
+# Main evaluation entry point
+# ---------------------------------------------------------------------------
+
 def evaluate_yolo_model(
     model_path=DEFAULT_YOLO_BEST_PATH,
     data_yaml: str | Path | None = None,
@@ -290,6 +307,7 @@ def evaluate_yolo_model(
     device: str | None = None,
     save_json_path: str | Path | None = None,
 ):
+    """Đánh giá YOLO model trên KITTI validation set."""
     model_path = Path(model_path)
 
     if val_images_dir is None:
@@ -357,6 +375,11 @@ def evaluate_yolo_model(
             json.dump(metrics, f, indent=2)
 
     return metrics
+
+
+# ---------------------------------------------------------------------------
+# Latency benchmark
+# ---------------------------------------------------------------------------
 
 def measure_latency(
     model_path=DEFAULT_YOLO_BEST_PATH,

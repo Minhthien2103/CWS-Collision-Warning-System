@@ -17,12 +17,17 @@ Usage from app.py:
 import json
 import math
 import time
+import sys
 from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
 from tqdm import tqdm
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.config import CENTERNET_CHECKPOINT_PATH
 from src.detection.centernet.detector import CenterNetDetector
@@ -322,7 +327,7 @@ def evaluate_centernet_model(
     val_images_dir=None,
     label_dir=None,
     calib_dir=None,
-    conf_thresh: float = 0.3,
+    conf_thresh: float = 0.3,   # thống nhất với FRCNN/SSD/HOG (đổi từ 0.3)
     iou_thresh: float = 0.5,
     device: str | None = None,
     save_json_path=None,
@@ -339,10 +344,17 @@ def evaluate_centernet_model(
     label_dir      = Path(label_dir)      if label_dir      else DEFAULT_LABEL_DIR
     calib_dir      = Path(calib_dir)      if calib_dir      else DEFAULT_CALIB_DIR
 
-    image_paths = sorted(
-        list(val_images_dir.glob("*.png")) +
-        list(val_images_dir.glob("*.jpg"))
-    )
+    # Load val_ids.txt để đảm bảo đánh giá đúng tập val (đồng bộ với FRCNN/HOG/SSD)
+    val_ids_file = _PROJECT_ROOT / "data" / "kitti" / "global_splits" / "val_ids.txt"
+    if not val_ids_file.exists():
+        raise FileNotFoundError(
+            f"Không tìm thấy {val_ids_file}. Hãy chạy YOLO prepare_data trước."
+        )
+    with open(val_ids_file, "r", encoding="utf-8") as fh:
+        val_ids = [line.strip() for line in fh if line.strip()]
+
+    image_paths = [val_images_dir / f"{stem}.png" for stem in val_ids]
+    image_paths = [p for p in image_paths if p.exists()]
     if not image_paths:
         raise FileNotFoundError(f"No validation images found in {val_images_dir}")
 
@@ -360,13 +372,16 @@ def evaluate_centernet_model(
     all_gt_depth_entries = []
     all_estimators      = []
     calib_cache         = {}
+    total_time          = 0.0   # đo latency inline, đồng nhất với FRCNN/HOG/SSD
 
     for img_path in tqdm(image_paths, desc=f"Evaluating CenterNet"):
         img = Image.open(img_path).convert("RGB")
 
         # detector.detect() returns [N,6]: x1,y1,x2,y2,score,class_id
         # boxes are in 512×512 pixel space (model input size)
+        t0 = time.perf_counter()
         raw_det  = detector.detect(img)
+        total_time += time.perf_counter() - t0
         pred     = _centernet_det_to_pred_dict(raw_det)
 
         gt, gt_depth_entries = _load_kitti_gt(label_dir / f"{img_path.stem}.txt")
@@ -403,6 +418,8 @@ def evaluate_centernet_model(
     metrics["conf_thresh"] = conf_thresh
     metrics["iou_thresh"]  = iou_thresh
     metrics["model_path"]  = str(ckpt or "auto-discovered")
+    metrics["latency_ms"]  = (total_time / len(image_paths)) * 1000 if image_paths else 0.0
+    metrics["fps"]         = len(image_paths) / total_time if total_time > 0 else 0.0
 
     if save_json_path is not None:
         save_json_path = Path(save_json_path)

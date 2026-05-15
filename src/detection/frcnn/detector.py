@@ -42,7 +42,7 @@ KITTI_CLASSES = [
     "Pedestrian",      # 4
     "Cyclist",         # 5
 ]
-NUM_CLASSES = len(KITTI_CLASSES)  # 6
+NUM_CLASSES = len(KITTI_CLASSES)  
 
 
 class FRCNNDetector(BaseDetector):

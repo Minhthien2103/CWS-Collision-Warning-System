@@ -7,6 +7,7 @@ from pathlib import Path
 import pandas as pd
 from ultralytics import YOLO
 
+# Bootstrap project root before local imports
 _PROJECT_ROOT_BOOTSTRAP = Path(__file__).resolve().parent.parent.parent.parent
 if str(_PROJECT_ROOT_BOOTSTRAP) not in sys.path:
     sys.path.append(str(_PROJECT_ROOT_BOOTSTRAP))
@@ -21,6 +22,7 @@ from src.detection.yolo.prepare_kitti_data import get_kitti_train_config
 from src.detection.yolo.evaluate_model import evaluate_yolo_model, measure_latency
 from src.detection.yolo.plot_yolo_results import plot_all_yolo
 
+# ── Import plotter để vẽ training curves trong lúc train ───────────────────
 from src.evaluation.plotter import (
     plot_training_curves,
     plot_grid_search_comparison,
@@ -99,6 +101,69 @@ def parse_ultralytics_history(run_dir: Path) -> dict:
         print(f"[Plotter] Error parsing results.csv: {e}")
         return {}
 
+# ---------------------------------------------------------------------------
+# Parse Ultralytics results.csv → history dict cho plotter
+# ---------------------------------------------------------------------------
+
+def parse_ultralytics_history(run_dir: Path) -> dict:
+    """
+    Đọc results.csv do Ultralytics tự sinh ra trong run_dir,
+    chuyển sang format history mà plotter.plot_training_curves() cần.
+
+    Ultralytics CSV columns (ví dụ):
+        epoch | train/box_loss | train/cls_loss | train/dfl_loss
+              | val/box_loss   | val/cls_loss   | val/dfl_loss
+              | metrics/mAP50(B) | metrics/mAP50-95(B) | ...
+
+    Mapping sang history:
+        train_loss : box + cls + dfl loss trên train set
+        val_loss   : box + cls + dfl loss trên val set
+        val_map    : metrics/mAP50(B)
+        val_miou   : không có trong YOLO training → bỏ trống
+                     (mIoU chỉ tính được qua evaluate_model.py custom)
+
+    Returns:
+        dict với keys: train_loss, val_loss, val_map
+        Trả về dict rỗng nếu file không tồn tại hoặc lỗi parse.
+    """
+    csv_path = run_dir / "results.csv"
+    if not csv_path.exists():
+        print(f"[Plotter] results.csv not found at {csv_path}, skipping curve plot.")
+        return {}
+
+    try:
+        df = pd.read_csv(csv_path)
+        df.columns = df.columns.str.strip()  # Ultralytics hay có khoảng trắng
+
+        history = {}
+
+        # ── Train loss = tổng 3 thành phần ──
+        train_cols = [c for c in ["train/box_loss", "train/cls_loss", "train/dfl_loss"] if c in df.columns]
+        if train_cols:
+            history["train_loss"] = df[train_cols].sum(axis=1).tolist()
+
+        # ── Val loss = tổng 3 thành phần ──
+        val_loss_cols = [c for c in ["val/box_loss", "val/cls_loss", "val/dfl_loss"] if c in df.columns]
+        if val_loss_cols:
+            history["val_loss"] = df[val_loss_cols].sum(axis=1).tolist()
+
+        # ── Val mAP@50 ──
+        map_col = next((c for c in df.columns if "mAP50" in c and "95" not in c), None)
+        if map_col:
+            history["val_map"] = df[map_col].tolist()
+
+        # val_miou không có trong YOLO training CSV — plotter xử lý gracefully nếu thiếu key
+
+        return history
+
+    except Exception as e:
+        print(f"[Plotter] Error parsing results.csv: {e}")
+        return {}
+
+
+# ---------------------------------------------------------------------------
+# Train một config, plot ngay sau khi xong
+# ---------------------------------------------------------------------------
 
 def train_one_config(cfg, user_config, data_yaml: Path, results_root: Path, plot_dir: Path):
     """
@@ -158,6 +223,11 @@ def train_one_config(cfg, user_config, data_yaml: Path, results_root: Path, plot
 
     return best_pt, run_dir, history
 
+
+# ---------------------------------------------------------------------------
+# Overall score helper
+# ---------------------------------------------------------------------------
+
 def _overall_score(metrics: dict) -> float:
     dist = metrics.get("distance_mae")
     latency = metrics.get("latency_ms")
@@ -168,6 +238,11 @@ def _overall_score(metrics: dict) -> float:
         - ((float(dist) if dist is not None else 100.0) / 100.0)
         - ((float(latency) if latency is not None else 100.0) / 1000.0)
     )
+
+
+# ---------------------------------------------------------------------------
+# Grid search
+# ---------------------------------------------------------------------------
 
 def run_grid_search():
     user_config = read_user_config()
@@ -194,8 +269,8 @@ def run_grid_search():
 
     metric_results = {}
     best_paths = {}
-    all_histories = []    
-    config_names = []    
+    all_histories = []    # để plot grid search comparison cuối cùng
+    config_names = []     # tương ứng với all_histories
 
     for cfg in YOLO_GRID_CONFIGS:
 

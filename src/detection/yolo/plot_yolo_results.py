@@ -1,8 +1,19 @@
 """
 YOLO-specific plotting utilities.
+
+Dùng lại từ plotter.py:
+    - plot_per_class_ap()        : grouped bar chart per-class AP (dùng trực tiếp)
+    - plot_training_curves()     : loss/mAP/mIoU curves (dùng trực tiếp nếu cần)
+    - plot_grid_search_comparison() : so sánh loss curves (dùng trực tiếp nếu cần)
+    - _PALETTE, _GRID_STYLE, _ensure_dir : style chung cho consistency
+
+Thêm riêng cho YOLO (không có trong plotter.py):
+    - plot_metric_comparison()   : tạo file riêng từng metric (mAP, mIoU,
+                                   distance_mae, latency_ms) thay vì 1 figure chung
+    - plot_overall_score()       : composite score tổng hợp
+    - plot_all_yolo()            : convenience wrapper + lưu manifest JSON
 """
 
-import os
 import json
 from pathlib import Path
 
@@ -12,159 +23,36 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.ticker as ticker
 
-
-# ── 0. General Config ───────────────────────────────────────────────────────
-
-_PALETTE = ['#4C72B0', '#DD8452', '#55A868', '#C44E52', '#8172B2',
-            '#937860', '#DA8BC3', '#8C8C8C', '#CCB974', '#64B5CD']
-
-_GRID_STYLE = dict(linestyle='--', linewidth=0.6, alpha=0.5)
-
-def _ensure_dir(path):
-    os.makedirs(path, exist_ok=True)
-
-
-# ── 1. Base Plotting Functions ──────────────────────────────────────────────
-
-def plot_training_curves(history: dict, config_name: str, save_dir: str):
-    """
-    Plot train/val loss, mAP, and mIoU curves for one training run.
-    """
-    _ensure_dir(save_dir)
-
-    fig, axes = plt.subplots(1, 3, figsize=(16, 4))
-    fig.suptitle(f'Training Curves — {config_name}', fontsize=13, fontweight='bold')
-
-    # ── Loss ──
-    ax = axes[0]
-    epochs = list(range(1, len(history['train_loss']) + 1))
-    ax.plot(epochs, history['train_loss'], label='Train Loss',
-            color=_PALETTE[0], linewidth=1.8)
-    if history.get('val_loss'):
-        val_ep = list(range(1, len(history['val_loss']) + 1))
-        ax.plot(val_ep, history['val_loss'], label='Val Loss',
-                color=_PALETTE[1], linewidth=1.8, linestyle='--')
-    ax.set_title('Loss')
-    ax.set_xlabel('Epoch')
-    ax.set_ylabel('Loss')
-    ax.legend()
-    ax.grid(**_GRID_STYLE)
-
-    # ── mAP ──
-    ax = axes[1]
-    if history.get('val_map'):
-        val_ep = list(range(1, len(history['val_map']) + 1))
-        ax.plot(val_ep, history['val_map'], color=_PALETTE[2], linewidth=1.8)
-    ax.set_title('Validation mAP')
-    ax.set_xlabel('Epoch')
-    ax.set_ylabel('mAP')
-    ax.set_ylim(0, 1)
-    ax.grid(**_GRID_STYLE)
-
-    # ── mIoU ──
-    ax = axes[2]
-    if history.get('val_miou'):
-        val_ep = list(range(1, len(history['val_miou']) + 1))
-        ax.plot(val_ep, history['val_miou'], color=_PALETTE[4], linewidth=1.8)
-    ax.set_title('Validation mIoU')
-    ax.set_xlabel('Epoch')
-    ax.set_ylabel('mIoU')
-    ax.set_ylim(0, 1)
-    ax.grid(**_GRID_STYLE)
-
-    fig.tight_layout()
-    save_path = os.path.join(save_dir, f'training_curves_{config_name}.png')
-    fig.savefig(save_path, dpi=150, bbox_inches='tight')
-    plt.close(fig)
-    print(f'[Plotter] Saved → {save_path}')
-    return save_path
+# ── Tái dùng từ plotter ─────────────────────────────────────────────────────
+from src.evaluation.plotter import (
+    plot_per_class_ap,           # dùng trực tiếp, không viết lại
+    plot_training_curves,        # re-export để caller chỉ cần import file này
+    plot_grid_search_comparison, # re-export
+    _PALETTE,
+    _GRID_STYLE,
+    _ensure_dir,
+)
 
 
-def plot_grid_search_comparison(all_histories: list, config_names: list, save_dir: str):
-    """
-    Overlay train and val loss curves for all grid-search configs.
-    """
-    _ensure_dir(save_dir)
-
-    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
-    fig.suptitle('Grid Search — Loss Comparison', fontsize=13, fontweight='bold')
-
-    for i, (hist, name) in enumerate(zip(all_histories, config_names)):
-        col = _PALETTE[i % len(_PALETTE)]
-        train_ep = list(range(1, len(hist['train_loss']) + 1))
-        axes[0].plot(train_ep, hist['train_loss'], label=name,
-                     color=col, linewidth=1.8)
-
-        if hist.get('val_loss'):
-            val_ep = list(range(1, len(hist['val_loss']) + 1))
-            axes[1].plot(val_ep, hist['val_loss'], label=name,
-                         color=col, linewidth=1.8, linestyle='--')
-
-    for ax, title in zip(axes, ['Train Loss', 'Validation Loss']):
-        ax.set_title(title)
-        ax.set_xlabel('Epoch')
-        ax.set_ylabel('Loss')
-        ax.legend()
-        ax.grid(**_GRID_STYLE)
-
-    fig.tight_layout()
-    save_path = os.path.join(save_dir, 'grid_search_loss_comparison.png')
-    fig.savefig(save_path, dpi=150, bbox_inches='tight')
-    plt.close(fig)
-    print(f'[Plotter] Saved → {save_path}')
-    return save_path
-
-
-def plot_per_class_ap(metric_results: dict, save_dir: str):
-    """
-    Grouped bar chart of per-class AP for each config.
-    """
-    _ensure_dir(save_dir)
-
-    configs    = list(metric_results.keys())
-    cls_names  = list(next(iter(metric_results.values()))['per_class_AP'].keys())
-    n_configs  = len(configs)
-    n_cls      = len(cls_names)
-
-    x  = np.arange(n_cls)
-    w  = 0.8 / n_configs
-
-    fig, ax = plt.subplots(figsize=(max(10, n_cls * 1.8), 5))
-    ax.set_title('Per-Class Average Precision by Config', fontsize=13,
-                 fontweight='bold')
-
-    for i, (cfg, color) in enumerate(zip(configs, _PALETTE)):
-        ap_vals = [metric_results[cfg]['per_class_AP'].get(c, 0.0)
-                   for c in cls_names]
-        offset = (i - n_configs / 2 + 0.5) * w
-        bars = ax.bar(x + offset, ap_vals, width=w, label=cfg,
-                      color=color, edgecolor='white', linewidth=0.8)
-        for bar, v in zip(bars, ap_vals):
-            ax.text(bar.get_x() + bar.get_width() / 2,
-                    bar.get_height() + 0.01,
-                    f'{v:.2f}', ha='center', va='bottom', fontsize=7)
-
-    ax.set_xticks(x)
-    ax.set_xticklabels(cls_names, fontsize=10)
-    ax.set_ylim(0, 1.10)
-    ax.yaxis.set_major_formatter(ticker.PercentFormatter(xmax=1))
-    ax.set_ylabel('Average Precision')
-    ax.legend(title='Config', loc='upper right')
-    ax.grid(axis='y', **_GRID_STYLE)
-
-    fig.tight_layout()
-    save_path = os.path.join(save_dir, 'per_class_ap_comparison.png')
-    fig.savefig(save_path, dpi=150, bbox_inches='tight')
-    plt.close(fig)
-    print(f'[Plotter] Saved → {save_path}')
-    return save_path
-
-
-# ── 2. YOLO-Specific Metrics ────────────────────────────────────────────────
+# ---------------------------------------------------------------------------
+# 1. Metric comparison — mỗi metric 1 file riêng (+ latency so với plotter)
+# ---------------------------------------------------------------------------
 
 def plot_metric_comparison(metric_results: dict, save_dir) -> list[str]:
     """
-    Create individual bar charts for mAP, mIoU, Distance MAE, and Latency.
+    Tạo 4 bar chart riêng biệt: mAP, mIoU, Distance MAE, Latency.
+
+    Khác plotter.plot_metric_comparison():
+        - plotter gộp mAP + mIoU + distance_mae vào 1 figure (3 subplots).
+        - Hàm này tạo file PNG riêng cho từng metric → tiện nhúng vào report.
+        - Thêm latency_ms (không có trong plotter).
+
+    Args:
+        metric_results : dict  {config_name: {metric_key: value, ...}}
+        save_dir       : thư mục lưu ảnh
+
+    Returns:
+        list đường dẫn các file đã lưu
     """
     _ensure_dir(save_dir)
     save_dir = Path(save_dir)
@@ -211,9 +99,22 @@ def plot_metric_comparison(metric_results: dict, save_dir) -> list[str]:
     return paths
 
 
+# ---------------------------------------------------------------------------
+# 2. Overall score — composite metric, không có trong plotter.py
+# ---------------------------------------------------------------------------
+
 def plot_overall_score(metric_results: dict, save_dir) -> str:
     """
-    Bar chart for composite score: mAP + mIoU - MAE/100 - latency/1000.
+    Bar chart điểm tổng hợp = mAP + mIoU - MAE/100 - latency/1000.
+
+    Hàm này chỉ có ở YOLO evaluation vì kết hợp cả latency benchmark.
+
+    Args:
+        metric_results : dict  {config_name: {metric_key: value, ...}}
+        save_dir       : thư mục lưu ảnh
+
+    Returns:
+        đường dẫn file đã lưu
     """
     _ensure_dir(save_dir)
     save_dir = Path(save_dir)
@@ -261,21 +162,41 @@ def plot_overall_score(metric_results: dict, save_dir) -> str:
     return str(out)
 
 
+# ---------------------------------------------------------------------------
+# 3. Convenience wrapper — plot tất cả + lưu manifest JSON
+# ---------------------------------------------------------------------------
+
 def plot_all_yolo(metric_results: dict, save_dir) -> list[str]:
     """
-    Generate all YOLO-specific plots and save a manifest JSON.
+    Gọi toàn bộ plot functions và lưu manifest JSON.
+
+    Thứ tự:
+        1. plot_metric_comparison()   (YOLO-specific: per-metric files + latency)
+        2. plot_per_class_ap()        (tái dùng từ plotter — nhất quán style)
+        3. plot_overall_score()       (YOLO-specific: composite score)
+
+    Nếu cần plot training curves / grid search loss, dùng trực tiếp:
+        from src.evaluation.plot_yolo_results import plot_training_curves
+        from src.evaluation.plot_yolo_results import plot_grid_search_comparison
+
+    Args:
+        metric_results : dict  {config_name: metrics_dict}
+        save_dir       : thư mục lưu toàn bộ ảnh
+
+    Returns:
+        list đường dẫn tất cả file đã lưu (bao gồm manifest)
     """
     paths: list[str] = []
 
-    # ── Metric bar charts ──
+    # ── Metric bar charts (YOLO-specific) ──
     paths.extend(plot_metric_comparison(metric_results, save_dir))
 
-    # ── Per-class AP ──
+    # ── Per-class AP (tái dùng plotter — style nhất quán) ──
     per_class_path = plot_per_class_ap(metric_results, save_dir)
     if per_class_path:
         paths.append(per_class_path)
 
-    # ── Overall score ──
+    # ── Overall score (YOLO-specific) ──
     paths.append(plot_overall_score(metric_results, save_dir))
 
     # ── Manifest JSON ──

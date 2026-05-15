@@ -229,3 +229,7 @@ src/demo/demo_video/vid/
 
 # Res
 res/
+
+#yolo
+yolov8n.pt/
+yolo26n.pt/

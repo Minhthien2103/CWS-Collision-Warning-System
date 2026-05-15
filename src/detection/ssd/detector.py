@@ -92,6 +92,12 @@ class SSDDetector(BaseDetector):
 
     def preprocess(self, image: np.ndarray) -> torch.Tensor:
         """LetterBox resize -> normalize -> batch tensor."""
+        # --- THÊM 2 DÒNG NÀY VÀO ĐỂ TỰ ĐỘNG CHUYỂN ĐỔI ---
+        import numpy as np
+        from PIL import Image
+        if isinstance(image, Image.Image):
+            image = np.array(image)
+
         orig_h, orig_w = image.shape[:2]
 
         scale = cfg.INPUT_SIZE / max(orig_w, orig_h)

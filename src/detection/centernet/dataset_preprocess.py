@@ -13,6 +13,9 @@ import torch
 from torch.utils.data import Dataset
 import torchvision.transforms as transforms
 
+from pathlib import Path
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+
 
 # --- HELPER FUNCTIONS ---
 def gaussian_radius(det_size, min_overlap=0.7):
@@ -106,14 +109,20 @@ class KittiCenterNetDataset(Dataset):
         
         self.image_dir = os.path.join(root_dir, 'image_2')
         self.label_dir = os.path.join(root_dir, 'label_2')
-        self.image_files = sorted(glob.glob(os.path.join(self.image_dir, '*.png')))
-        
-        # Split into 80% train, 20% validation
-        split_index = int(len(self.image_files) * 0.8)
-        if split == 'train':
-            self.image_files = self.image_files[:split_index]
-        else:
-            self.image_files = self.image_files[split_index:]
+
+        splits_dir = PROJECT_ROOT / "data" / "kitti" / "global_splits"
+        split_file = "train_ids.txt" if split == "train" else "val_ids.txt"
+        if not (splits_dir / split_file).exists():
+            raise FileNotFoundError("Chưa chạy global_data_split.py!")
+
+        with open(splits_dir / split_file, "r") as f:
+            split_stems = set(line.strip() for line in f if line.strip())
+
+        all_files = sorted(glob.glob(os.path.join(self.image_dir, '*.png')))
+        self.image_files = [
+            f for f in all_files
+            if os.path.splitext(os.path.basename(f))[0] in split_stems
+        ]
 
         # Image normalization transform
         self.transform = transforms.Compose([

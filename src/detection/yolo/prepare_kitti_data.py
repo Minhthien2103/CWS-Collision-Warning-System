@@ -178,6 +178,7 @@ def prepare_yolo_data(kitti_config: KittiTrainConfig, user_config: UserKittiYolo
     if not all_pairs:
         raise RuntimeError("No image/label pairs found. Run preprocess_kitti_data first.")
 
+    # ── [ĐÃ FIX] ĐỌC DATA TỪ GLOBAL SPLITS THAY VÌ TỰ CHIA ──
     global_splits_dir = PROJECT_ROOT / "data" / "kitti" / "global_splits"
     if not global_splits_dir.exists():
         raise FileNotFoundError(f"Chưa chạy file global_data_split.py! Không tìm thấy: {global_splits_dir}")

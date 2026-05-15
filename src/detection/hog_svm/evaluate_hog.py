@@ -1,5 +1,4 @@
 import time
-import glob
 import sys
 from pathlib import Path
 
@@ -10,7 +9,6 @@ if str(PROJECT_ROOT) not in sys.path:
 import cv2
 import numpy as np
 from tqdm import tqdm
-
 
 from src.detection.hog_svm.detector import HogSvmDetector
 from src.evaluation.eval_metrics import compute_metrics
@@ -32,22 +30,25 @@ def parse_kitti_label(label_path):
                 z_depths.append((1, z_depth))
     return car_boxes, z_depths
 
-def evaluate_hog_model(model_path=None, max_images=150):
+def evaluate_hog_model(model_path=None):
     if model_path is None:
-        model_path = PROJECT_ROOT / "data" / "kitti" / "svm_car_detector.pkl"
+        model_path = PROJECT_ROOT / "checkpoints" / "hog_svm" / "bestv1.pkl"
         
     print(f"\n[HOG Eval] Loading model from {model_path}...")
     detector = HogSvmDetector(model_path=str(model_path))
     
-    all_imgs = sorted(glob.glob(str(PROJECT_ROOT / 'data' / 'kitti' / 'training' / 'image_2' / '*.png')))
-    import random
-    random.seed(42)
-    shuffled = all_imgs[:]
-    random.shuffle(shuffled)
-    val_files = shuffled[int(len(shuffled)*0.8):]
+    # Đồng bộ danh sách ảnh Validation
+    val_ids_file = PROJECT_ROOT / "data" / "kitti" / "global_splits" / "val_ids.txt"
+    if not val_ids_file.exists():
+        raise FileNotFoundError("Không tìm thấy file val_ids.txt. Hãy đảm bảo YOLO prepare_data đã chạy.")
+
+    with open(val_ids_file, "r") as f:
+        val_ids = [line.strip() for line in f.readlines() if line.strip()]
+        
+    img_dir = PROJECT_ROOT / "data" / "kitti" / "training" / "image_2"
+    val_subset = [str(img_dir / f"{stem}.png") for stem in val_ids]
     
-    val_subset = val_files[:max_images]
-    print(f"[HOG Eval] Evaluating on {len(val_subset)} validation images...")
+    print(f"[HOG Eval] Evaluating on {len(val_subset)} validation images (Đồng bộ toàn hệ thống)...")
 
     de = DepthEstimator(camera_height=1.65)
     all_preds, all_gts, all_gt_depths = [], [], []

@@ -77,7 +77,7 @@ KITTI_DETECTION_TRAIN_PATH = str(KITTI_ROOT / "training")
 CHECKPOINT_DIR = PROJECT_ROOT / "checkpoints" / "yolo"
 
 # Canonical YOLO checkpoint used by demo/evaluation.
-DEFAULT_YOLO_BEST_PATH = CHECKPOINT_DIR / "yolo_best.pt"
+DEFAULT_YOLO_BEST_PATH = CHECKPOINT_DIR / "bestv2.pt"
 
 KITTI_DEFAULT_SIZE = (1242, 375)
 YOLO_DEFAULT_SIZE = (640, 640)
