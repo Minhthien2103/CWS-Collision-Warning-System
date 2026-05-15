@@ -258,13 +258,12 @@ def compute_distance_metrics(all_preds, all_gt_depth_entries, all_estimators, io
     for preds, gt_entries, estimator in zip(all_preds, all_gt_depth_entries, all_estimators):
         if len(gt_entries) == 0 or len(preds["boxes"]) == 0:
             continue
+            
+        # Thêm mảng đánh dấu prediction đã được dùng để tính sai số cho 1 GT box
+        num_preds = len(preds["boxes"])
+        pred_matched = np.zeros(num_preds, dtype=bool)
 
         for gt_cls, gt_box, gt_depth in gt_entries:
-            mask = preds["classes"] == gt_cls
-            if not mask.any():
-                continue
-
-            cls_boxes = preds["boxes"][mask]
             best_iou = 0.0
             best_box = None
 
@@ -272,9 +271,13 @@ def compute_distance_metrics(all_preds, all_gt_depth_entries, all_estimators, io
                 iou = compute_iou(p_box, gt_box)
                 if iou > best_iou:
                     best_iou = iou
-                    best_box = p_box
+                    best_pred_idx = p_idx
 
-            if best_iou >= iou_thresh and best_box is not None:
+            # Nếu tìm thấy một box đủ tốt và chưa match với GT nào khác
+            if best_iou >= iou_thresh and best_pred_idx >= 0:
+                pred_matched[best_pred_idx] = True # Đánh dấu là đã match
+                best_box = preds["boxes"][best_pred_idx]
+                
                 pred_depth = estimator.estimate_depth(best_box, gt_cls)
                 if pred_depth > 0:
                     err = abs(float(pred_depth) - float(gt_depth))

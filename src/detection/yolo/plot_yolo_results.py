@@ -21,6 +21,7 @@ import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import matplotlib.ticker as ticker
 
 # ── Tái dùng từ plotter ─────────────────────────────────────────────────────
 from src.evaluation.plotter import (

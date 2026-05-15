@@ -221,7 +221,8 @@ __marimo__/
 checkpoints/
 
 # Data
-data/kitti/
+data/
+data/test_videos/
 
 # Video
 src/demo/demo_video/vid/

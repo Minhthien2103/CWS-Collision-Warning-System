@@ -27,7 +27,7 @@ class YOLODetector(BaseDetector):
     def __init__(
         self,
         model_path=None,
-        confidence_threshold: float = 0.15,
+        confidence_threshold: float = 0.3,
         imgsz: int = YOLO_BEST_IMGSZ,
         device: str | int | None = "0",
     ):

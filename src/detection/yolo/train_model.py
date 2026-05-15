@@ -31,12 +31,12 @@ from src.evaluation.plotter import (
 
 YOLO_GRID_CONFIGS = [
     {
-        "name": "Config_A_Balanced",
-        "description": "Baseline cân bằng tốc độ và độ chính xác",
-        "imgsz": 640,
-        "batch": 16,
-        "lr0": 0.01,
-        "optimizer": "SGD",
+       "name": "Config_A_Balanced",
+       "description": "Baseline cân bằng tốc độ và độ chính xác",
+       "imgsz": 640,
+       "batch": 16,
+       "lr0": 0.01,
+       "optimizer": "SGD",
     },
     {
         "name": "Config_B_HighResolution",
@@ -66,6 +66,40 @@ YOLO_GRID_CONFIGS = [
 def _optional_kwargs(cfg, keys):
     return {k: cfg[k] for k in keys if k in cfg}
 
+def parse_ultralytics_history(run_dir: Path) -> dict:
+    csv_path = run_dir / "results.csv"
+    if not csv_path.exists():
+        print(f"[Plotter] results.csv not found at {csv_path}, skipping curve plot.")
+        return {}
+
+    try:
+        df = pd.read_csv(csv_path)
+        df.columns = df.columns.str.strip() 
+
+        history = {}
+
+        # ── Train loss = tổng 3 thành phần ──
+        train_cols = [c for c in ["train/box_loss", "train/cls_loss", "train/dfl_loss"] if c in df.columns]
+        if train_cols:
+            history["train_loss"] = df[train_cols].sum(axis=1).tolist()
+
+        # ── Val loss = tổng 3 thành phần ──
+        val_loss_cols = [c for c in ["val/box_loss", "val/cls_loss", "val/dfl_loss"] if c in df.columns]
+        if val_loss_cols:
+            history["val_loss"] = df[val_loss_cols].sum(axis=1).tolist()
+
+        # ── Val mAP@50 ──
+        map_col = next((c for c in df.columns if "mAP50" in c and "95" not in c), None)
+        if map_col:
+            history["val_map"] = df[map_col].tolist()
+
+        # val_miou không có trong YOLO training CSV — plotter xử lý gracefully nếu thiếu key
+
+        return history
+
+    except Exception as e:
+        print(f"[Plotter] Error parsing results.csv: {e}")
+        return {}
 
 # ---------------------------------------------------------------------------
 # Parse Ultralytics results.csv → history dict cho plotter
