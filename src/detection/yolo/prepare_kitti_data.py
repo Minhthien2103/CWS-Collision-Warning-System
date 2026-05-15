@@ -1,6 +1,5 @@
 import sys
 from pathlib import Path
-
 import csv
 import json
 import os
@@ -9,7 +8,6 @@ from dataclasses import dataclass
 from typing import List, Tuple
 
 from PIL import Image
-from sklearn.model_selection import train_test_split
 from tqdm import tqdm
 import yaml
 
@@ -18,11 +16,12 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.append(str(PROJECT_ROOT))
 
 from src.detection.yolo.constants import (
-    KEY_DONT_CARE, 
-    KITTI_CLASSNAME_TO_NUMBER, 
-    KITTI_COLUMNS, 
+    KEY_DONT_CARE,
+    KITTI_COLUMNS,
     KITTI_DETECTION_TRAIN_PATH,
-    SELECTED_CLASSES
+    YOLO_TRAIN_CLASS_NAMES,
+    YOLO_TRAIN_CLASSNAME_TO_ID,
+    KITTI_TO_DEMO_CLASS_ID,
 )
 from src.detection.yolo.utils import UserKittiYoloConfig, read_user_config
 
@@ -39,6 +38,7 @@ class KittiTrainConfig:
     processed_kitti_classes_file_path: Path
     processed_yolo_train_path: Path
     processed_yolo_valid_path: Path
+    processed_yolo_splits_path: Path
     processed_yolo_config_file_path: Path
 
 
@@ -47,109 +47,174 @@ def get_kitti_train_config(path: os.PathLike = KITTI_DETECTION_TRAIN_PATH) -> Ki
     processed_kitti_dir_path = dir_path.parent / "processed_kitti"
     processed_yolo_dir_path = dir_path.parent / "processed_yolo"
 
-    config = {
-        "dir_path": dir_path,
-        "processed_kitti_dir_path": processed_kitti_dir_path,
-        "processed_yolo_dir_path": processed_yolo_dir_path,
-        "raw_imgs_path": dir_path / "image_2",    
-        "raw_labels_path": dir_path / "label_2",  
-        "raw_calib_path": dir_path / "calib",
-        "processed_kitti_labels_path": processed_kitti_dir_path / "labels_all",
-        "processed_kitti_classes_file_path": processed_kitti_dir_path / "classes.json",
-        "processed_yolo_train_path": processed_yolo_dir_path / "train",
-        "processed_yolo_valid_path": processed_yolo_dir_path / "valid",
-        "processed_yolo_config_file_path": processed_yolo_dir_path / "kitti.yaml",
-    }
-    return KittiTrainConfig(**config)
+    return KittiTrainConfig(
+        dir_path=dir_path,
+        processed_kitti_dir_path=processed_kitti_dir_path,
+        processed_yolo_dir_path=processed_yolo_dir_path,
+        raw_imgs_path=dir_path / "image_2",
+        raw_labels_path=dir_path / "label_2",
+        raw_calib_path=dir_path / "calib",
+        processed_kitti_labels_path=processed_kitti_dir_path / "labels_all",
+        processed_kitti_classes_file_path=processed_kitti_dir_path / "classes.json",
+        processed_yolo_train_path=processed_yolo_dir_path / "train",
+        processed_yolo_valid_path=processed_yolo_dir_path / "valid",
+        processed_yolo_splits_path=processed_yolo_dir_path / "splits",
+        processed_yolo_config_file_path=processed_yolo_dir_path / "kitti.yaml",
+    )
 
 
-def convert_bbox_to_yolo_format(bbox: Tuple[float, float, float, float], size: Tuple[int, int]) -> Tuple[float, float, float, float]:
-    dw, dh = 1.0 / size[0], 1.0 / size[1]
-    x = (bbox[0] + bbox[1]) / 2.0
-    y = (bbox[2] + bbox[3]) / 2.0
-    w = bbox[1] - bbox[0]
-    h = bbox[3] - bbox[2]
-    return (x * dw, y * dh, w * dw, h * dh)
+def convert_bbox_to_yolo_format(
+    bbox: Tuple[float, float, float, float],
+    size: Tuple[int, int],
+) -> Tuple[float, float, float, float]:
+    """bbox=(xmin, xmax, ymin, ymax), size=(width, height)."""
+    img_w, img_h = size
+    x_center = ((bbox[0] + bbox[1]) / 2.0) / img_w
+    y_center = ((bbox[2] + bbox[3]) / 2.0) / img_h
+    box_w = (bbox[1] - bbox[0]) / img_w
+    box_h = (bbox[3] - bbox[2]) / img_h
+
+    # Clamp to valid YOLO range
+    x_center = min(max(x_center, 0.0), 1.0)
+    y_center = min(max(y_center, 0.0), 1.0)
+    box_w = min(max(box_w, 0.0), 1.0)
+    box_h = min(max(box_h, 0.0), 1.0)
+    return x_center, y_center, box_w, box_h
+
+
+def _reset_dir(path: Path) -> None:
+    if path.exists():
+        shutil.rmtree(path)
+    path.mkdir(parents=True, exist_ok=True)
 
 
 def preprocess_kitti_data(kitti_config: KittiTrainConfig, user_config: UserKittiYoloConfig):
     def get_sample_id(path: Path) -> str:
-        return os.path.splitext(os.path.basename(path))[0]
-
-    def get_sample_class_number(sample_class: str) -> int | None:
-        if sample_class in KITTI_CLASSNAME_TO_NUMBER:
-            return KITTI_CLASSNAME_TO_NUMBER[sample_class]
-        return None
+        return path.stem
 
     def parse_sample(sample_labels_path: Path, sample_image_path: Path) -> List[Tuple]:
-        yolo_labels = []
-        with open(sample_labels_path) as csv_file:
+        labels = []
+        size = Image.open(sample_image_path).size
+
+        with open(sample_labels_path, encoding="utf-8") as csv_file:
             reader = csv.DictReader(csv_file, fieldnames=KITTI_COLUMNS, delimiter=" ")
             for row in reader:
-                class_number = get_sample_class_number(sample_class=row["label"])
-                if class_number is not None:
-                    size = Image.open(sample_image_path).size
+                cls_name = row["label"]
+
+                if cls_name == KEY_DONT_CARE:
+                    continue
+                if cls_name not in YOLO_TRAIN_CLASSNAME_TO_ID:
+                    continue
+
+                try:
                     bbox = (
                         float(row["bbox_xmin"]),
                         float(row["bbox_xmax"]),
                         float(row["bbox_ymin"]),
                         float(row["bbox_ymax"]),
                     )
-                    dist = float(row["distance"])
-                    yolo_bbox = convert_bbox_to_yolo_format(bbox=bbox, size=size)
-                    yolo_labels.append((class_number,) + yolo_bbox + (dist,))
-        return yolo_labels
+                    distance = float(row["distance"])
+                except (TypeError, ValueError):
+                    continue
 
-    os.makedirs(kitti_config.processed_kitti_labels_path, exist_ok=True)
+                yolo_cls = YOLO_TRAIN_CLASSNAME_TO_ID[cls_name]
+                demo_cls = KITTI_TO_DEMO_CLASS_ID[cls_name]
+                yolo_bbox = convert_bbox_to_yolo_format(bbox=bbox, size=size)
+                labels.append((yolo_cls,) + yolo_bbox + (distance, demo_cls))
 
-    all_images = sorted(list(kitti_config.raw_imgs_path.glob("*.png")))
-    all_labels = sorted(list(kitti_config.raw_labels_path.glob("*.txt")))
+        return labels
 
-    for img_path, lbl_path in tqdm(zip(all_images, all_labels), desc="Generating labels...", total=len(all_images)):
-        sample_id = get_sample_id(path=lbl_path)
-        yolo_labels = parse_sample(sample_labels_path=lbl_path, sample_image_path=img_path)
+    kitti_config.processed_kitti_dir_path.mkdir(parents=True, exist_ok=True)
+    _reset_dir(kitti_config.processed_kitti_labels_path)
 
-        with open(os.path.join(kitti_config.processed_kitti_labels_path, f"{sample_id}.txt"), "w") as f:
-            for lbl in yolo_labels:
-                f.write("{} {} {} {} {} {}\n".format(*lbl))
+    all_images = sorted(kitti_config.raw_imgs_path.glob("*.png"))
+    if not all_images:
+        raise FileNotFoundError(f"No PNG images found in {kitti_config.raw_imgs_path}")
 
-    with open(kitti_config.processed_kitti_classes_file_path, "w") as f:
-        json.dump(obj=KITTI_CLASSNAME_TO_NUMBER, fp=f)
-    print("[1/4] Kitti data preprocessed (Filtered to 5 classes)")
+    for img_path in tqdm(all_images, desc="Generating intermediate KITTI→YOLO labels"):
+        sample_id = get_sample_id(img_path)
+        lbl_path = kitti_config.raw_labels_path / f"{sample_id}.txt"
+        if not lbl_path.exists():
+            continue
+
+        labels = parse_sample(sample_labels_path=lbl_path, sample_image_path=img_path)
+
+        with open(kitti_config.processed_kitti_labels_path / f"{sample_id}.txt", "w", encoding="utf-8") as f:
+            for lbl in labels:
+                f.write("{} {:.8f} {:.8f} {:.8f} {:.8f} {:.6f} {}\n".format(*lbl))
+
+    with open(kitti_config.processed_kitti_classes_file_path, "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "yolo_train_class_names": YOLO_TRAIN_CLASS_NAMES,
+                "yolo_train_classname_to_id": YOLO_TRAIN_CLASSNAME_TO_ID,
+                "demo_class_mapping": KITTI_TO_DEMO_CLASS_ID,
+            },
+            f,
+            indent=2,
+        )
+
+    print("[1/4] KITTI labels preprocessed for YOLO 5-class training")
 
 
 def prepare_yolo_data(kitti_config: KittiTrainConfig, user_config: UserKittiYoloConfig):
-    def remove_distance_label(label_path):
-        with open(label_path, "r") as f:
+    def remove_extra_columns(src_label_path: Path, dst_label_path: Path):
+        with open(src_label_path, "r", encoding="utf-8") as f:
             lines = f.readlines()
-        with open(label_path, "w") as f:
+
+        with open(dst_label_path, "w", encoding="utf-8") as f:
             for line in lines:
-                f.write(" ".join(line.split()[:-1]) + "\n")
+                parts = line.split()
+                if len(parts) >= 5:
+                    f.write(" ".join(parts[:5]) + "\n")
 
-    all_images = sorted(list(kitti_config.raw_imgs_path.glob("*.png")))
-    all_labels = sorted(list(kitti_config.processed_kitti_labels_path.glob("*.txt")))
+    all_images = sorted(kitti_config.raw_imgs_path.glob("*.png"))
+    all_pairs = []
+    for img_path in all_images:
+        label_path = kitti_config.processed_kitti_labels_path / f"{img_path.stem}.txt"
+        if label_path.exists():
+            all_pairs.append((img_path, label_path))
 
-    all_pairs = list(zip(all_images, all_labels))
+    if not all_pairs:
+        raise RuntimeError("No image/label pairs found. Run preprocess_kitti_data first.")
 
-    train_set, valid_set = train_test_split(all_pairs, test_size=user_config.val_size, shuffle=True)
+    global_splits_dir = PROJECT_ROOT / "data" / "kitti" / "global_splits"
+    if not global_splits_dir.exists():
+        raise FileNotFoundError(f"Chưa chạy file global_data_split.py! Không tìm thấy: {global_splits_dir}")
+
+    with open(global_splits_dir / "train_ids.txt", "r") as f:
+        train_stems = set([line.strip() for line in f.readlines()])
+    with open(global_splits_dir / "val_ids.txt", "r") as f:
+        val_stems = set([line.strip() for line in f.readlines()])
+
+    train_set = [pair for pair in all_pairs if pair[0].stem in train_stems]
+    valid_set = [pair for pair in all_pairs if pair[0].stem in val_stems]
+
+    _reset_dir(kitti_config.processed_yolo_train_path)
+    _reset_dir(kitti_config.processed_yolo_valid_path)
+    kitti_config.processed_yolo_splits_path.mkdir(parents=True, exist_ok=True)
 
     for dir_path in [kitti_config.processed_yolo_train_path, kitti_config.processed_yolo_valid_path]:
-        os.makedirs(dir_path / "images", exist_ok=True)
-        os.makedirs(dir_path / "labels", exist_ok=True)
+        (dir_path / "images").mkdir(parents=True, exist_ok=True)
+        (dir_path / "labels").mkdir(parents=True, exist_ok=True)
 
-    def copy_and_clean_data(dataset, target_dir, desc):
+    def copy_dataset(dataset, target_dir: Path, desc: str):
+        ids = []
         for image_path, label_path in tqdm(dataset, desc=desc):
-            target_image_path = target_dir / "images" / image_path.name
-            target_label_path = target_dir / "labels" / label_path.name
-            shutil.copy(image_path, target_image_path)
-            shutil.copy(label_path, target_label_path)
-            remove_distance_label(target_label_path)
+            ids.append(image_path.stem)
+            shutil.copy2(image_path, target_dir / "images" / image_path.name)
+            remove_extra_columns(label_path, target_dir / "labels" / label_path.name)
+        return ids
 
-    copy_and_clean_data(train_set, kitti_config.processed_yolo_train_path, "Preparing YOLO train data")
+    train_ids = copy_dataset(train_set, kitti_config.processed_yolo_train_path, "Preparing YOLO train data")
     print("[2/4] YOLO training data processed")
 
-    copy_and_clean_data(valid_set, kitti_config.processed_yolo_valid_path, "Preparing YOLO valid data")
+    valid_ids = copy_dataset(valid_set, kitti_config.processed_yolo_valid_path, "Preparing YOLO validation data")
     print("[3/4] YOLO validation data processed")
+
+    # Lưu lại bản copy của splits vào thư mục YOLO cho tương thích (nếu cần)
+    (kitti_config.processed_yolo_splits_path / "train_ids.txt").write_text("\n".join(train_ids), encoding="utf-8")
+    (kitti_config.processed_yolo_splits_path / "val_ids.txt").write_text("\n".join(valid_ids), encoding="utf-8")
 
     create_yolo_yaml_file(kitti_config=kitti_config)
     print("[4/4] YOLO config file processed")
@@ -157,13 +222,14 @@ def prepare_yolo_data(kitti_config: KittiTrainConfig, user_config: UserKittiYolo
 
 def create_yolo_yaml_file(kitti_config: KittiTrainConfig):
     yaml_content = {
-        "path": str(kitti_config.processed_yolo_dir_path.resolve().as_posix()), 
-        "names": {i: name for i, name in enumerate(SELECTED_CLASSES)},
-        "nc": len(SELECTED_CLASSES),
+        "path": str(kitti_config.processed_yolo_dir_path.resolve().as_posix()),
         "train": "train/images",
         "val": "valid/images",
+        "nc": len(YOLO_TRAIN_CLASS_NAMES),
+        "names": {i: name for i, name in enumerate(YOLO_TRAIN_CLASS_NAMES)},
     }
-    with open(kitti_config.processed_yolo_config_file_path, "w") as f:
+
+    with open(kitti_config.processed_yolo_config_file_path, "w", encoding="utf-8") as f:
         yaml.dump(yaml_content, f, default_flow_style=False, sort_keys=False)
 
 
