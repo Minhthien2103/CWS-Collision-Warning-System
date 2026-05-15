@@ -2,7 +2,6 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import torch
 from PIL import Image
 from ultralytics import YOLO
 
@@ -28,7 +27,7 @@ class YOLODetector(BaseDetector):
     def __init__(
         self,
         model_path=None,
-        confidence_threshold: float = 0.15,
+        confidence_threshold: float = 0.3,
         imgsz: int = YOLO_BEST_IMGSZ,
         device: str | int | None = "0",
     ):
@@ -36,10 +35,7 @@ class YOLODetector(BaseDetector):
         self.confidence_threshold = float(confidence_threshold)
         self.imgsz = int(imgsz)
         self.requested_device = device
-
         self.model = None
-        self.device = "cuda:0" if device is not None and torch.cuda.is_available() else "cpu"
-
         self.load_model()
 
     def load_model(self):

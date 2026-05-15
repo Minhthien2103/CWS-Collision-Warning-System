@@ -1,10 +1,8 @@
 """
     Run:streamlit run app_2.py
 """
-import io
 import os
 import sys
-import json
 import tempfile
 import threading
 import time
@@ -154,7 +152,7 @@ with st.sidebar:
 
     page = st.radio(
         "Navigation",
-        ["📊 Evaluate", "🎬 Demo"],
+        ["🎬 Demo"],
         label_visibility="collapsed",
     )
     st.divider()
@@ -197,156 +195,9 @@ def _loading_card(phase: str, detail: str, elapsed: float) -> str:
 
 
 # ══════════════════════════════════════════════════════════════════════════
-# PAGE 1 – EVALUATE
+# PAGE – DEMO
 # ══════════════════════════════════════════════════════════════════════════
-if page == "📊 Evaluate":
-    st.title("📊 Model Evaluation")
-    st.markdown("Run quantitative evaluation on the KITTI validation split.")
-
-    col_cfg, col_run = st.columns([2, 1])
-    with col_cfg:
-        model_sel = st.selectbox("Model", SUPPORTED_MODELS, key="eval_model")
-        conf_thresh = st.slider("Confidence threshold", 0.1, 0.9, 0.3, 0.05, key="eval_conf")
-        iou_thresh  = st.slider("IoU threshold",         0.1, 0.9, 0.5, 0.05, key="eval_iou")
-        save_json   = st.checkbox("Save metrics to JSON", value=False)
-
-    with col_run:
-        st.markdown("<br><br>", unsafe_allow_html=True)
-        run_eval = st.button("▶  Run Evaluation", use_container_width=False)
-
-    if run_eval:
-        status_ph = st.empty()
-        prog_bar = st.progress(0, text="Initialising…")
-
-        result = {"metrics": {}, "error": None, "log_lines": []}
-
-        class _StreamCapture(io.StringIO):
-            """Redirect stdout/stderr to result['log_lines'] only to keep terminal clean."""
-            def write(self, s):
-                if s.strip():
-                    result["log_lines"].append(s.rstrip())
-                return super().write(s)
-
-        stream = _StreamCapture()
-
-        def _run():
-            old_out, old_err = sys.stdout, sys.stderr
-            sys.stdout = sys.stderr = stream
-            try:
-                if model_sel == "yolo":
-                    from src.detection.yolo.evaluate_model import evaluate_yolo_model, measure_latency
-                    from src.detection.yolo.constants import DEFAULT_YOLO_BEST_PATH
-                    from src.detection.yolo.prepare_kitti_data import get_kitti_train_config
-                    kitti_cfg = get_kitti_train_config()
-                    m = evaluate_yolo_model(
-                        model_path=DEFAULT_YOLO_BEST_PATH,
-                        data_yaml=kitti_cfg.processed_yolo_config_file_path,
-                        val_images_dir=kitti_cfg.processed_yolo_valid_path / "images",
-                        raw_label_dir=kitti_cfg.raw_labels_path,
-                        calib_dir=kitti_cfg.raw_calib_path,
-                        conf_thresh=conf_thresh, iou_thresh=iou_thresh,
-                    )
-                    lat = measure_latency(model_path=DEFAULT_YOLO_BEST_PATH,
-                                         val_images_dir=kitti_cfg.processed_yolo_valid_path / "images",
-                                         conf_thresh=conf_thresh)
-                    m.update(lat)
-                    result["metrics"].update(m)
-
-                elif model_sel == "centernet":
-                    from src.detection.centernet.evaluate_model import (
-                        evaluate_centernet_model, measure_latency,
-                        DEFAULT_CENTERNET_BEST_PATH, DEFAULT_VAL_IMAGES_DIR,
-                        DEFAULT_LABEL_DIR, DEFAULT_CALIB_DIR,
-                    )
-                    m = evaluate_centernet_model(
-                        model_path=DEFAULT_CENTERNET_BEST_PATH,
-                        val_images_dir=DEFAULT_VAL_IMAGES_DIR,
-                        label_dir=DEFAULT_LABEL_DIR, calib_dir=DEFAULT_CALIB_DIR,
-                        conf_thresh=conf_thresh, iou_thresh=iou_thresh,
-                    )
-                    lat = measure_latency(model_path=DEFAULT_CENTERNET_BEST_PATH,
-                                         val_images_dir=DEFAULT_VAL_IMAGES_DIR,
-                                         conf_thresh=conf_thresh)
-                    m.update(lat)
-                    result["metrics"].update(m)
-
-                else:
-                    raise NotImplementedError(f"Evaluation for '{model_sel}' not yet wired into the web UI.")
-
-            except Exception as exc:
-                result["error"] = exc
-            finally:
-                sys.stdout, sys.stderr = old_out, old_err
-
-        t = threading.Thread(target=_run, daemon=True)
-        t.start()
-        
-        # ── Main-thread polling ─ ALL st.* calls happen here ──
-        _start_eval = time.time()
-        while t.is_alive():
-            elapsed = time.time() - _start_eval
-            # Update progress bar artificially or based on log lines
-            prog_bar.progress(min(len(result["log_lines"]) / 200, 0.95), text="Running Inference…")
-            # Show animated card instead of command logs
-            status_ph.markdown(
-                _loading_card("⚙  Evaluating Model…", f"Calculating mAP, IoU, and Latency on KITTI dataset for {model_sel.upper()}.", elapsed),
-                unsafe_allow_html=True
-            )
-            time.sleep(0.3)
-            
-        status_ph.empty() # Clear loading animation
-        prog_bar.progress(1.0, text="Done ✓")
-
-        metrics = result["metrics"]
-        error   = result["error"]
-
-        if error:
-            st.markdown(f'<div class="alert-danger">❌ {error}</div>', unsafe_allow_html=True)
-        elif metrics:
-            st.success("Evaluation complete!")
-
-            # ── Main metrics ─────────────────────────────────────────────
-            section("Detection Quality")
-            c1, c2, c3, c4 = st.columns(4)
-            with c1: metric_card("mAP",  metrics.get("mAP"),  "")
-            with c2: metric_card("mIoU", metrics.get("mIoU"), "")
-            with c3: metric_card("Distance MAE",  metrics.get("distance_mae"),  " m")
-            with c4: metric_card("Distance RMSE", metrics.get("distance_rmse"), " m")
-
-            section("Speed")
-            c5, c6, c7 = st.columns(3)
-            with c5: metric_card("Latency", metrics.get("latency_ms"), " ms/img")
-            with c6: metric_card("FPS",     metrics.get("fps"),        " fps")
-            with c7: metric_card("Images",  metrics.get("num_images"), "")
-
-            # ── Per-class AP ─────────────────────────────────────────────
-            per_cls = metrics.get("per_class_AP", {})
-            if per_cls:
-                section("Per-class AP")
-                for cls_name, ap_val in per_cls.items():
-                    pct = int(ap_val * 100)
-                    bar_color = "#667eea" if ap_val >= 0.5 else ("#f59e0b" if ap_val >= 0.25 else "#ef4444")
-                    st.markdown(f"""
-                    <div class="per-class-row">
-                        <span style="color:#c0c0f0;width:110px;display:inline-block">{cls_name}</span>
-                        <div style="flex:1;background:#2d2d4e;border-radius:6px;height:14px;margin:0 1rem">
-                            <div style="width:{pct}%;background:{bar_color};height:14px;border-radius:6px;
-                                        transition:width 0.5s"></div>
-                        </div>
-                        <span style="color:#e0e0ff;font-weight:600;width:50px;text-align:right">{ap_val:.3f}</span>
-                    </div>""", unsafe_allow_html=True)
-
-            # ── JSON export ───────────────────────────────────────────────
-            if save_json:
-                json_str = json.dumps(metrics, indent=2)
-                st.download_button("⬇  Download metrics.json", json_str,
-                                   file_name=f"{model_sel}_metrics.json", mime="application/json")
-
-
-# ══════════════════════════════════════════════════════════════════════════
-# PAGE 2 – DEMO
-# ══════════════════════════════════════════════════════════════════════════
-elif page == "🎬 Demo":
+if page == "🎬 Demo":
     st.title("🎬 Video Demo")
     st.markdown("Upload a video, pick a model, and process it. Download the annotated output.")
 
@@ -419,9 +270,9 @@ elif page == "🎬 Demo":
                     state["total"] = max(total_f, 1)
 
                     fourcc = (
-                        cv2.VideoWriter_fourcc(*"avc1")   # H.264 — required for browser playback
+                        cv2.VideoWriter_fourcc(*"avc1")
                         if cv2.VideoWriter_fourcc(*"avc1") != -1
-                        else cv2.VideoWriter_fourcc(*"mp4v")  # fallback
+                        else cv2.VideoWriter_fourcc(*"mp4v")
                     )
                     writer = cv2.VideoWriter(output_path, fourcc, fps_vid, (fw, fh))
 

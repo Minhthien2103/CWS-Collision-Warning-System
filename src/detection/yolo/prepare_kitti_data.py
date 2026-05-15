@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from typing import List, Tuple
 
 from PIL import Image
-from sklearn.model_selection import train_test_split
 from tqdm import tqdm
 import yaml
 
@@ -90,20 +89,12 @@ def _reset_dir(path: Path) -> None:
 
 
 def preprocess_kitti_data(kitti_config: KittiTrainConfig, user_config: UserKittiYoloConfig):
-    """
-    Generate intermediate labels with distance:
-        yolo_train_cls x y w h distance demo_cls
-
-    YOLO training labels are created later by removing distance/demo_cls.
-    DontCare is skipped; it is not a real object class for YOLO detection.
-    """
-
     def get_sample_id(path: Path) -> str:
         return path.stem
 
     def parse_sample(sample_labels_path: Path, sample_image_path: Path) -> List[Tuple]:
         labels = []
-        size = Image.open(sample_image_path).size  # (width, height)
+        size = Image.open(sample_image_path).size
 
         with open(sample_labels_path, encoding="utf-8") as csv_file:
             reader = csv.DictReader(csv_file, fieldnames=KITTI_COLUMNS, delimiter=" ")
@@ -167,17 +158,6 @@ def preprocess_kitti_data(kitti_config: KittiTrainConfig, user_config: UserKitti
 
 
 def prepare_yolo_data(kitti_config: KittiTrainConfig, user_config: UserKittiYoloConfig):
-    """
-    Create Ultralytics YOLO dataset:
-        processed_yolo/
-          train/images, train/labels
-          valid/images, valid/labels
-          kitti.yaml
-
-    Labels written for YOLO contain only:
-        class x_center y_center width height
-    """
-
     def remove_extra_columns(src_label_path: Path, dst_label_path: Path):
         with open(src_label_path, "r", encoding="utf-8") as f:
             lines = f.readlines()
@@ -198,12 +178,17 @@ def prepare_yolo_data(kitti_config: KittiTrainConfig, user_config: UserKittiYolo
     if not all_pairs:
         raise RuntimeError("No image/label pairs found. Run preprocess_kitti_data first.")
 
-    train_set, valid_set = train_test_split(
-        all_pairs,
-        test_size=user_config.val_size,
-        shuffle=True,
-        random_state=user_config.seed,
-    )
+    global_splits_dir = PROJECT_ROOT / "data" / "kitti" / "global_splits"
+    if not global_splits_dir.exists():
+        raise FileNotFoundError(f"Chưa chạy file global_data_split.py! Không tìm thấy: {global_splits_dir}")
+
+    with open(global_splits_dir / "train_ids.txt", "r") as f:
+        train_stems = set([line.strip() for line in f.readlines()])
+    with open(global_splits_dir / "val_ids.txt", "r") as f:
+        val_stems = set([line.strip() for line in f.readlines()])
+
+    train_set = [pair for pair in all_pairs if pair[0].stem in train_stems]
+    valid_set = [pair for pair in all_pairs if pair[0].stem in val_stems]
 
     _reset_dir(kitti_config.processed_yolo_train_path)
     _reset_dir(kitti_config.processed_yolo_valid_path)
@@ -227,6 +212,7 @@ def prepare_yolo_data(kitti_config: KittiTrainConfig, user_config: UserKittiYolo
     valid_ids = copy_dataset(valid_set, kitti_config.processed_yolo_valid_path, "Preparing YOLO validation data")
     print("[3/4] YOLO validation data processed")
 
+    # Lưu lại bản copy của splits vào thư mục YOLO cho tương thích (nếu cần)
     (kitti_config.processed_yolo_splits_path / "train_ids.txt").write_text("\n".join(train_ids), encoding="utf-8")
     (kitti_config.processed_yolo_splits_path / "val_ids.txt").write_text("\n".join(valid_ids), encoding="utf-8")
 
