@@ -223,6 +223,10 @@ checkpoints/
 # Data
 data/kitti
 
+experiments/
+
+logs/
+
 # Video
 src/demo/test_videos/
 
