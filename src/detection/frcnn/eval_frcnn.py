@@ -92,10 +92,15 @@ def run_evaluation():
     results = compute_metrics(all_preds, all_gts, NUM_EVAL_CLASSES, CLASS_NAMES, args.iou_thresh, de, all_gt_depths)
     
     print("\n" + "=" * 55)
-    print("  FASTER R-CNN — KẾT QUẢ ĐÁNH GIÁ (TẬP CHUNG)")
+    print("  FASTER R-CNN — KẾT QUẢ ĐÁNH GIÁ")
     print("=" * 55)
     print(f"  mAP  (conf={args.score_thresh:.2f}) : {results['mAP']:.4f}")
     print(f"  mIoU                  : {results['mIoU']:.4f}")
     print(f"  Distance MAE          : {results['distance_mae']:.2f} m")
+    
+    avg_latency = total_time / len(val_dataset)
+    fps = 1.0 / avg_latency if avg_latency > 0 else 0.0
+    print(f"  Avg Latency           : {avg_latency * 1000:.2f} ms/frame")
+    print(f"  FPS                   : {fps:.2f}")
 
 if __name__ == "__main__": run_evaluation()

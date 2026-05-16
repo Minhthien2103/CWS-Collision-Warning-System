@@ -32,7 +32,7 @@ def parse_kitti_label(label_path):
 
 def evaluate_hog_model(model_path=None):
     if model_path is None:
-        model_path = PROJECT_ROOT / "checkpoints" / "hog_svm" / "bestv1.pkl"
+        model_path = PROJECT_ROOT / "checkpoints" / "hog_svm" / "Config_B_Conservative.pkl"
         
     print(f"\n[HOG Eval] Loading model from {model_path}...")
     detector = HogSvmDetector(model_path=str(model_path))

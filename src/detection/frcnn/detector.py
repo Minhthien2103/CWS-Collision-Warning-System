@@ -1,13 +1,8 @@
 """
-Checkpoint format:
+Checkpoint format (lightweight):
     {
-        "model_state_dict":       <state_dict>,
-        "optimizer_state_dict":   ...,
-        "lr_scheduler_state_dict": ...,
-        "epoch":        int,
-        "train_loss":   float,
-        "best_val_loss": float,
-        "global_step":  int,
+        "model_state_dict": <state_dict>,
+        "loss":             float,   # best val loss at save time
     }
 
 Output of detect():
@@ -79,8 +74,8 @@ class FRCNNDetector(BaseDetector):
         state_dict = ckpt.get("model_state_dict", ckpt)
         self.model.load_state_dict(state_dict)
 
-        epoch = ckpt.get("epoch", "?")
-        best_val = ckpt.get("best_val_loss", float("nan"))
+        epoch    = ckpt.get("epoch", "N/A")
+        best_val = ckpt.get("loss", float("nan"))
         print(f"[FRCNN] Loaded checkpoint — epoch {epoch}, best_val_loss {best_val:.4f}")
 
         self.model.to(self.device)

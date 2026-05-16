@@ -172,20 +172,14 @@ def save_ckpt(state: dict, directory: str, filename: str):
     path = os.path.join(directory, filename)
     torch.save(state, path)
 
-def load_ckpt(path: str, model, optimizer=None, warmup_sched=None, main_sched=None):
+def load_ckpt(path: str, model):
+    """Load model weights from a lightweight checkpoint (model_state_dict + loss only)."""
     print(f"[Checkpoint] Loading: {path}")
     ckpt = torch.load(path, map_location="cpu", weights_only=True)
     model.load_state_dict(ckpt["model_state_dict"])
-    if optimizer and "optimizer_state_dict" in ckpt:
-        optimizer.load_state_dict(ckpt["optimizer_state_dict"])
-    if warmup_sched and "warmup_sched_state_dict" in ckpt:
-        warmup_sched.load_state_dict(ckpt["warmup_sched_state_dict"])
-    if main_sched and "main_sched_state_dict" in ckpt:
-        main_sched.load_state_dict(ckpt["main_sched_state_dict"])
-    start = ckpt.get("epoch", 0) + 1
-    best  = ckpt.get("best_val_loss", float("inf"))
-    gstep = ckpt.get("global_step", 0)
-    return start, best, gstep
+    best = ckpt.get("loss", float("inf"))
+    print(f"[Checkpoint] Loaded — best val loss in checkpoint: {best:.4f}")
+    return best
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Train Faster R-CNN on KITTI.")
@@ -239,7 +233,8 @@ def main():
 
     start_epoch, best_val, global_step = 0, float("inf"), 0
     if args.resume:
-        start_epoch, best_val, global_step = load_ckpt(args.resume, model, optimizer, warmup_sched, main_sched)
+        # Resume only loads weights; training restarts from epoch 0
+        best_val = load_ckpt(args.resume, model)
 
     os.makedirs(args.checkpoint_dir, exist_ok=True)
     log_path = os.path.join(args.checkpoint_dir, "train_log.csv")
@@ -265,18 +260,16 @@ def main():
         writer.writerow([epoch, train_loss, val_loss, cur_lr])
         log_fh.flush()
 
+        # Lightweight checkpoint: only model weights + val loss
         state = {
-            "epoch": epoch, "model_state_dict": model.state_dict(),
-            "optimizer_state_dict": optimizer.state_dict(),
-            "warmup_sched_state_dict": warmup_sched.state_dict(),
-            "main_sched_state_dict": main_sched.state_dict(),
-            "train_loss": train_loss, "best_val_loss": best_val, "global_step": global_step,
+            "model_state_dict": model.state_dict(),
+            "loss": val_loss,
         }
 
         save_ckpt(state, args.checkpoint_dir, "frcnn_latest.pth")
         if val_loss < best_val:
             best_val = val_loss
-            state["best_val_loss"] = best_val
+            state["loss"] = best_val
             save_ckpt(state, args.checkpoint_dir, "frcnn_best.pth")
             print(f"[Epoch {epoch}] New best val loss: {best_val:.4f}")
 
