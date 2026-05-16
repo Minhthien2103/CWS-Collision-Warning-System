@@ -78,16 +78,15 @@ class KittiCenterNetDataset(Dataset):
     """
     KITTI dataset for CenterNet training
     
-    Supports 6 classes:
+    Supports 5 classes:
     - 0: Car
     - 1: Van
     - 2: Truck
     - 3: Pedestrian
     - 4: Cyclist
-    - 5: Other
     
     Generates ground truth:
-    - Heatmap (6 channels, one per class)
+    - Heatmap (5 channels, one per class)
     - Width & Height
     - Sub-pixel offsets
     - Mask for regression targets
@@ -167,8 +166,8 @@ class KittiCenterNetDataset(Dataset):
         scale_y = self.input_size[0] / orig_h
 
         # 2. Initialize ground truth tensors
-        # 6 classes: Car, Van, Truck, Pedestrian, Cyclist, Other
-        hm = np.zeros((6, self.output_size[0], self.output_size[1]), dtype=np.float32)
+        # 5 classes: Car, Van, Truck, Pedestrian, Cyclist
+        hm = np.zeros((5, self.output_size[0], self.output_size[1]), dtype=np.float32)
         wh = np.zeros((2, self.output_size[0], self.output_size[1]), dtype=np.float32)
         reg = np.zeros((2, self.output_size[0], self.output_size[1]), dtype=np.float32)
         reg_mask = np.zeros((1, self.output_size[0], self.output_size[1]), dtype=np.float32)
@@ -192,7 +191,7 @@ class KittiCenterNetDataset(Dataset):
                     elif obj_class == 'Cyclist':
                         class_id = 4
                     elif obj_class in ['Misc', 'DontCare', 'Tram', 'Person_sitting']:
-                        class_id = 5
+                        continue  # Skip non-target classes
                     else:
                         continue  # Skip invalid classes
                     
@@ -216,8 +215,6 @@ class KittiCenterNetDataset(Dataset):
                         
                         # Rounded center (integer pixel position)
                         ct_int = np.array([int(center_x), int(center_y)], dtype=np.int32)
-                        
-                        # Draw 3 types of targets:
                         
                         # A. Gaussian heatmap for center point
                         radius = max(0, int(gaussian_radius((math.ceil(h), math.ceil(w)))))
@@ -256,7 +253,7 @@ if __name__ == '__main__':
     sample = dataset[0]
     print("\nSample shapes:")
     print(f"  Image: {sample['image'].shape}")
-    print(f"  Heatmap: {sample['hm'].shape} (6 classes)")
+    print(f"  Heatmap: {sample['hm'].shape} (5 classes)")
     print(f"  Width/Height: {sample['wh'].shape}")
     print(f"  Offset: {sample['reg'].shape}")
     print(f"  Mask: {sample['reg_mask'].shape}")

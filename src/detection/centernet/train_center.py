@@ -40,7 +40,8 @@ from src.detection.centernet.centernet_eval import evaluate_centernet_model
 from src.evaluation.plotter import plot_all
 from src.detection.centernet.config import (
     DATA_DIR, CHECKPOINT_DIR, NUM_CLASSES, NUM_EPOCHS, NUM_WORKERS,
-    VAL_INTERVAL, EARLY_STOPPING_PATIENCE, ES_METRIC, CLASS_NAMES, CALIB_DIR
+    VAL_INTERVAL, EARLY_STOPPING_PATIENCE, ES_METRIC, CLASS_NAMES, CALIB_DIR,
+    CLASS_WEIGHTS
 )
 
 
@@ -158,6 +159,9 @@ def train_one_config(cfg, train_dataset, val_dataset, label_dir, device,
     best_val_loss = float('inf')
     best_map      = 0.0
 
+    # Class weights for focal loss — shared between train and val for consistent loss
+    kitti_class_weights = torch.tensor(CLASS_WEIGHTS, dtype=torch.float32).to(device)
+
     for epoch in range(num_epochs):
         model.train()
         e_loss = e_hm = e_wh = e_reg = 0.0
@@ -173,8 +177,6 @@ def train_one_config(cfg, train_dataset, val_dataset, label_dir, device,
             optimizer.zero_grad()
             out = model(imgs)
 
-            kitti_class_weights = torch.tensor([0.35, 1.05, 1.45, 0.90, 1.25], dtype=torch.float32).to(device)
-
             hm_l = focal_loss_weighted(out['hm'], gt_hm, class_weights=kitti_class_weights)
             wh_l  = cfg['wh_w']    * reg_l1_loss(out['wh'],  gt_wh,  gt_mask)
             reg_l = cfg['reg_w']   * reg_l1_loss(out['reg'], gt_reg, gt_mask)
@@ -189,6 +191,9 @@ def train_one_config(cfg, train_dataset, val_dataset, label_dir, device,
         history['train_loss'].append(e_loss / n); history['train_hm_loss'].append(e_hm / n)
         history['train_wh_loss'].append(e_wh / n); history['train_reg_loss'].append(e_reg / n)
 
+        # Step LR scheduler every epoch (CosineAnnealingLR is epoch-based)
+        scheduler.step()
+
         if ((epoch + 1) % val_interval == 0 or epoch == num_epochs - 1):
             model.eval()
             val_loss_acc = 0.0
@@ -200,13 +205,13 @@ def train_one_config(cfg, train_dataset, val_dataset, label_dir, device,
                     gt_reg  = batch['reg'].to(device)
                     gt_mask = batch['reg_mask'].to(device)
                     out = model(imgs)
-                    hm_l  = focal_loss(out['hm'], gt_hm)
+                    
+                    hm_l  = focal_loss_weighted(out['hm'], gt_hm, class_weights=kitti_class_weights)
                     wh_l  = cfg['wh_w'] * reg_l1_loss(out['wh'], gt_wh, gt_mask)
                     reg_l = cfg['reg_w'] * reg_l1_loss(out['reg'], gt_reg, gt_mask)
                     val_loss_acc += (cfg['focal_w'] * hm_l + wh_l + reg_l).item()
 
             avg_val_loss = val_loss_acc / len(val_loader)
-            scheduler.step(avg_val_loss)
 
             full_metrics = evaluate_centernet_model(model, val_loader, label_dir, device, iou_thresh=0.5, score_thresh=0.3)
             avg_map, avg_miou = full_metrics['mAP'], full_metrics['mIoU']

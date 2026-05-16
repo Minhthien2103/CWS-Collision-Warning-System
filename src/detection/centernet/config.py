@@ -19,7 +19,7 @@ CALIB_DIR = os.path.join(DATA_DIR, "calib")
 CHECKPOINT_DIR = os.path.join(BASE_DIR, "checkpoints", "centernet")
 
 # Model hyperparameters
-NUM_CLASSES = 6  # Car, Van, Truck, Pedestrian, Cyclist, Other
+NUM_CLASSES = 5  # Car, Van, Truck, Pedestrian, Cyclist
 
 # Training parameters
 BATCH_SIZE = 4
@@ -44,7 +44,6 @@ CLASS_NAMES = {
     2: 'Truck',
     3: 'Pedestrian',
     4: 'Cyclist',
-    5: 'Other'
 }
 
 CLASS_IDS = {v: k for k, v in CLASS_NAMES.items()}
@@ -57,3 +56,7 @@ IMAGENET_STD = [0.229, 0.224, 0.225]
 FOCAL_LOSS_WEIGHT = 1.0
 WH_LOSS_WEIGHT = 0.1
 REG_LOSS_WEIGHT = 1.0
+
+# Per-class focal loss weights (Car, Van, Truck, Pedestrian, Cyclist)
+# Lower weight for Car (dominant class), higher for rare classes
+CLASS_WEIGHTS = [0.35, 1.05, 1.45, 0.90, 1.25]
