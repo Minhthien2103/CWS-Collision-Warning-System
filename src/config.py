@@ -33,6 +33,6 @@ OUTPUT_PATH = os.path.join(BASE_PATH, "output_frames")
 VIDEO_OUTPUT = os.path.join(BASE_PATH, "output_video.mp4")
 
 OUTPUT_FPS = 10  
-NUM_CLASSES = 6   # Background, Car, Van, Truck, Pedestrian, Cyclist
+NUM_CLASSES = 5   # Car, Van, Truck, Pedestrian, Cyclist
 SCORE_THRESH = 0.65
 NMS_IOU_THRESH = 0.35

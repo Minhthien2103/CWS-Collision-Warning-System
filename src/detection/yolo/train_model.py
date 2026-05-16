@@ -60,6 +60,7 @@ YOLO_GRID_CONFIGS = [
     },
 ]
 
+    model = YOLO(user_config.model_weights)
 
 def _optional_kwargs(cfg, keys):
     return {k: cfg[k] for k in keys if k in cfg}

@@ -32,7 +32,7 @@ CLASS_NAMES: dict = {
     2: 'Truck',
     3: 'Pedestrian',
     4: 'Cyclist',
-    5: 'Other',
+    # 5: 'Other',
 }
 CLASS_IDS: dict = {v: k for k, v in CLASS_NAMES.items()}
 NUM_CLASSES: int = len(CLASS_NAMES)
@@ -424,4 +424,3 @@ def evaluate_centernet_model(model,
     metrics['distance_mae'] = float(np.mean(abs_errors)) if abs_errors else None
 
     return metrics
-

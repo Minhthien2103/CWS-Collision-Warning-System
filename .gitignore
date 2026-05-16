@@ -221,7 +221,14 @@ __marimo__/
 checkpoints/
 
 # Data
-data/kitti/
+data/kitti
 
 # Video
-src/demo/demo_video/vid/
+src/demo/test_videos/
+
+# Res
+res/
+
+#yolo
+yolov8n.pt/
+yolo26n.pt/
