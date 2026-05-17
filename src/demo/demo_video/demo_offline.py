@@ -14,9 +14,8 @@ sys.path.insert(
 
 from src.utils.sort import Sort
 from src.utils.depth_estimator import DepthEstimator
-# DÙNG KINEMATICS V2 VÀ EGO MOTION CHO FILE NÀY
-from src.utils.kinematics_2 import TTCCalculator
-from src.utils.ego_motion import EgoMotionEstimator
+#from src.utils.kinematics_2 import TTCCalculator
+from src.utils.kinematics import TTCCalculator
 from src.config import BASE_PATH
 
 # ============================================================
@@ -31,9 +30,9 @@ FX_RATIO = 0.16
 
 SAFE_ZONE_LANE_WIDTH = 3.0
 SAFE_ZONE_Z_NEAR = 1.0
-SAFE_ZONE_Z_FAR = 12.0
+SAFE_ZONE_Z_FAR = 10.0
 
-FRAME_SKIP = 1
+FRAME_SKIP = 5
 
 SHOW_TTC_MODE_TEXT = False
 TTC_MODE_TEXT = "TTC Mode: Ego-Motion (Optical Flow)"
@@ -141,8 +140,8 @@ def draw_status_text(display_frame, disp_w, fps_value, ego_speed=0.0):
     cv2.putText(display_frame, f"FPS: {fps_value:.1f}", (disp_w - 200, 40), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 255, 0), 2)
     
     # Hiển thị thêm tốc độ xe Ego
-    # speed_kmh = ego_speed * 3.6
-    # cv2.putText(display_frame, f"Ego Speed: {speed_kmh:.0f} km/h", (disp_w - 300, 80), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (0, 255, 255), 2)
+    #speed_kmh = ego_speed * 3.6
+    #cv2.putText(display_frame, f"Ego Speed: {speed_kmh:.0f} km/h", (disp_w - 300, 80), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (0, 255, 255), 2)
     
     if SHOW_TTC_MODE_TEXT:
         cv2.putText(display_frame, TTC_MODE_TEXT, (disp_w - 530, 120), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (200, 200, 200), 2)
@@ -287,8 +286,8 @@ def run_video(model_name, input_path, output_path=None, model_path=None, imgsz=N
     depth_estimator.set_frame_size(frame_height, frame_width, horizon_ratio=HORIZON_RATIO, fy_ratio=FY_RATIO, fx_ratio=FX_RATIO)
 
     # KHỞI TẠO KINEMATICS V2 VÀ EGO MOTION
-    ttc_calculator = TTCCalculator(assumed_ego_speed_kmh=40.0, fps=effective_fps)
-    ego_motion_estimator = EgoMotionEstimator(depth_estimator, fps=effective_fps)
+    #ttc_calculator = TTCCalculator(assumed_ego_speed_kmh=40.0, fps=effective_fps)
+    ttc_calculator = TTCCalculator(fps=effective_fps, alpha=0.3)
     
     tracker = Sort(max_age=FRAME_SKIP * 3, min_hits=1, iou_threshold=0.35)
 
@@ -358,8 +357,8 @@ def run_video(model_name, input_path, output_path=None, model_path=None, imgsz=N
         cross_ids = ttc_calculator.get_cross_traffic_ids() if hasattr(ttc_calculator, 'get_cross_traffic_ids') else set()
         
         # Mẹo: Anh có thể resize frame trước khi nhét vào EgoMotion để nó tính nhanh hơn nếu muốn.
-        current_ego_speed_ms = ego_motion_estimator.update(frame, bboxes=last_bboxes, cross_traffic_ids=cross_ids)
-        ttc_calculator.set_ego_speed(current_ego_speed_ms)
+        #ttc_calculator.set_ego_speed(current_ego_speed_ms)
+        #
 
         img_pil = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
         prediction = detector.detect(img_pil)
@@ -444,9 +443,7 @@ def run_video(model_name, input_path, output_path=None, model_path=None, imgsz=N
 if __name__ == "__main__":
     test_vid = os.path.join(BASE_PATH, "demo", "test_videos", "vid_2.mp4")
 
-    # Model: "yolo", "centernet", "frcnn", "ssd", "hog_svm":
+    output_vid = os.path.join(BASE_PATH, "output_2.mp4")
+
     if os.path.exists(test_vid):
-        run_video("centernet", test_vid)
-    
-    else:
-        print(f'path {test_vid} is not exist')
+        run_video("frcnn", test_vid, output_path=output_vid)
