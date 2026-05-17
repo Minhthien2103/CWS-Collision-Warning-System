@@ -2,12 +2,7 @@
 Checkpoint format:
     {
         "model_state_dict":       <state_dict>,
-        "optimizer_state_dict":   ...,
-        "lr_scheduler_state_dict": ...,
-        "epoch":        int,
-        "train_loss":   float,
-        "best_val_loss": float,
-        "global_step":  int,
+        "loss":   float,
     }
 
 Output of detect():
