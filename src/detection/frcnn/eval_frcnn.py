@@ -39,6 +39,10 @@ def run_evaluation():
     parser.add_argument("--checkpoint", type=str, default="checkpoints/frcnn/frcnn_best.pth")
     parser.add_argument("--iou_thresh", type=float, default=0.5)
     
+    # ---------------------------------------------------------
+    # CHỈNH NGƯỠNG CONFIDENCE CHO FASTER R-CNN TẠI ĐÂY
+    # Anh đổi default=0.05 thành default=0.5 nếu muốn
+    # ---------------------------------------------------------
     parser.add_argument("--score_thresh", type=float, default=0.3) 
     
     parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
@@ -57,6 +61,7 @@ def run_evaluation():
 
     de = DepthEstimator(camera_height=1.65)
     de.set_frame_size(375, 1242, horizon_ratio=0.45, fy_ratio=0.32, fx_ratio=0.16)
+    # Ép hệ 0-based cho Distance MAE
     de.obj_heights = {0.0: 1.65, 1.0: 2.10, 2.0: 3.50, 3.0: 1.75, 4.0: 1.75}
 
     all_preds, all_gts, all_gt_depths = [], [], []
@@ -91,7 +96,9 @@ def run_evaluation():
     print("=" * 55)
     print(f"  mAP  (conf={args.score_thresh:.2f}) : {results['mAP']:.4f}")
     print(f"  mIoU                  : {results['mIoU']:.4f}")
-    print(f"  Distance MAE          : {results['distance_mae']:.2f} m")
+    dist_mae = results['distance_mae']
+    dist_str = f"{dist_mae:.2f}" if dist_mae is not None else "N/A"
+    print(f"  Distance MAE          : {dist_str} m")
     
     avg_latency = total_time / len(val_dataset)
     fps = 1.0 / avg_latency if avg_latency > 0 else 0.0
