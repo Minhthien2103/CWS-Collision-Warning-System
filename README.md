@@ -69,6 +69,8 @@ Bạn có thể chạy hệ thống qua Giao diện Web thân thiện hoặc qua
 streamlit run app_2.py
 ```
 
+SSD note: de chay model `ssd` trong Streamlit, dat checkpoint tot nhat tai `checkpoints/ssd/ssd_torchvision_best.pth`. File checkpoint `.pth` khong duoc commit len GitHub do gioi han dung luong.
+
 **2. Chạy Đánh giá Metric (Benchmarking 5 Model) qua CLI:**
 Dùng để tính toán các chỉ số mAP, mIoU, và Distance MAE trên tập validation.
 ```bash

@@ -360,8 +360,12 @@ def run_video(model_name, input_path, output_path=None, model_path=None, imgsz=N
         #ttc_calculator.set_ego_speed(current_ego_speed_ms)
         #
 
-        img_pil = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-        prediction = detector.detect(img_pil)
+        if model_name == "ssd":
+            # SSDDetector preprocesses OpenCV BGR frames directly.
+            prediction = detector.detect(frame)
+        else:
+            img_pil = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            prediction = detector.detect(img_pil)
 
         prediction = normalize_detections_for_demo(model_name=model_name, detections=prediction, frame_shape=frame.shape)
 

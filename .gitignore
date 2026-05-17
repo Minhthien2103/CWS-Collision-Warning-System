@@ -230,6 +230,14 @@ logs/
 # Video
 src/demo/test_videos/
 
+# Local demo/report outputs
+/outputs/
+/Demo_Video*/
+/ssd_grid_search_result/
+/torchvision_ssd_grid_result/
+/SSD_SLIDE_CANVA_CONTENT.md
+/finalize_ssd_results.py
+
 # Res
 res/
 
