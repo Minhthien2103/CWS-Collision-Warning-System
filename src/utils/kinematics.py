@@ -26,7 +26,11 @@ class TTCCalculator:
         self.x_history[obj_id].append(center_x)
         
         # Tune lower length for more aggressive detection, higher for more conservative
+<<<<<<< HEAD
         if len(self.history[obj_id]) > 10:
+=======
+        if len(self.history[obj_id]) > 5:
+>>>>>>> 98be8855136784698f0ddc19a18c76f86b14db14
             self.history[obj_id].pop(0)
             self.x_history[obj_id].pop(0)
             
@@ -65,6 +69,13 @@ class TTCCalculator:
         else:
             ttc = float('inf') 
             
+<<<<<<< HEAD
+=======
+        # Set TTC to infinity if it's exceptionally large 
+        if ttc > 50.0:
+            ttc = float('inf')
+            
+>>>>>>> 98be8855136784698f0ddc19a18c76f86b14db14
         if ttc < 2.5:
             warning_level = "Danger"
         elif ttc < 5.0:
