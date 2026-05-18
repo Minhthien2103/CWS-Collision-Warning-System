@@ -336,8 +336,11 @@ if page == "🎬 Demo":
                         #ttc_calc.set_ego_speed(ego_speed)
                         #
 
-                        img_pil = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-                        raw_det = detector.detect(img_pil)
+                        if demo_model.lower() == "ssd":
+                            raw_det = detector.detect(frame)
+                        else:
+                            img_pil = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                            raw_det = detector.detect(img_pil)
                         preds   = normalize_detections_for_demo(demo_model, raw_det,
                                                                 frame.shape)
                         tracked = tracker.update(preds)
@@ -374,7 +377,7 @@ if page == "🎬 Demo":
                                 bt, fs = 2, 0.55
                             else:
                                 draw_color = (120, 120, 120)
-                                text = f"#{int(obj_id)} {cls_name} | D:{depth:.1f}m"
+                                text = f"#{int(obj_id)} {cls_name} | D:{depth:.1f}m | OUT"
                                 bt, fs = 1, 0.42
 
                             cv2.rectangle(frame, (int(x1), int(y1)),
