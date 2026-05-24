@@ -63,7 +63,7 @@ def main():
     print(f"    ↳ Tập Train : {len(train_ids)} ảnh -> {train_file.relative_to(PROJECT_ROOT)}")
     print(f"    ↳ Tập Val   : {len(val_ids)} ảnh -> {val_file.relative_to(PROJECT_ROOT)}")
     print("="*60)
-    print("📌 LƯU Ý: Anh nhớ sửa đường dẫn đọc file trong các model trỏ về thư mục 'global_splits' nhé!")
+    print("📌 LƯU Ý: Nhớ sửa đường dẫn đọc file trong các model trỏ về thư mục 'global_splits' nhé!")
 
 if __name__ == "__main__":
     main()
